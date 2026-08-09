@@ -1,0 +1,13 @@
+{
+  "itemGroup.ae2cpi": "AE2 Crafting Plan Improve",
+  "block.ae2cpi.example_block": "Example Block",
+  "item.ae2cpi.example_item": "Example Item",
+
+  "ae2cpi.configuration.title": "AE2 Crafting Plan Improve Configs",
+  "ae2cpi.configuration.section.ae2cpi.common.toml": "AE2 Crafting Plan Improve Configs",
+  "ae2cpi.configuration.section.ae2cpi.common.toml.title": "AE2 Crafting Plan Improve Configs",
+  "ae2cpi.configuration.items": "Item List",
+  "ae2cpi.configuration.logDirtBlock": "Log Dirt Block",
+  "ae2cpi.configuration.magicNumberIntroduction": "Magic Number Text",
+  "ae2cpi.configuration.magicNumber": "Magic Number"
+}
