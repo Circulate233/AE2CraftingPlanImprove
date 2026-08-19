@@ -1,36 +1,52 @@
 package com.ae2cpi;
 
-import java.util.List;
-
-import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.resources.ResourceLocation;
 import net.neoforged.neoforge.common.ModConfigSpec;
 
-// An example config class. This is not required, but it's a good idea to have one to keep your config organized.
-// Demonstrates how to use Neo's config APIs
-public class Config {
+public final class Config {
+    public static final ModConfigSpec.BooleanValue GRAPH_OPTIMIZATION_ENABLED;
+    public static final ModConfigSpec.IntValue MEMOIZATION_CACHE_SIZE;
+    public static final ModConfigSpec.IntValue CRAFTING_CALCULATION_PAUSING_INTERVAL;
+    public static final ModConfigSpec.BooleanValue RECURSIVE_INGREDIENT_RESERVE_ENABLED;
+    public static final ModConfigSpec.LongValue RECURSIVE_INGREDIENT_RESERVE_AMOUNT;
+    public static final ModConfigSpec.BooleanValue PERFORMANCE_METRICS_ENABLED;
+    static final ModConfigSpec SPEC;
     private static final ModConfigSpec.Builder BUILDER = new ModConfigSpec.Builder();
 
-    public static final ModConfigSpec.BooleanValue LOG_DIRT_BLOCK = BUILDER
-            .comment("Whether to log the dirt block on common setup")
-            .define("logDirtBlock", true);
+    static {
+        BUILDER.push("crafting");
 
-    public static final ModConfigSpec.IntValue MAGIC_NUMBER = BUILDER
-            .comment("A magic number")
-            .defineInRange("magicNumber", 42, 0, Integer.MAX_VALUE);
+        GRAPH_OPTIMIZATION_ENABLED = BUILDER
+            .comment("Use the graph and SCC based crafting planner before the complete tree planner.")
+            .define("graphOptimizationEnabled", true);
 
-    public static final ModConfigSpec.ConfigValue<String> MAGIC_NUMBER_INTRODUCTION = BUILDER
-            .comment("What you want the introduction message to be for the magic number")
-            .define("magicNumberIntroduction", "The magic number is... ");
+        MEMOIZATION_CACHE_SIZE = BUILDER
+            .comment("Maximum entries in each grid's crafting memoization cache. Set to 0 to disable it.")
+            .defineInRange("memoizationCacheSize", 10_000, 0, 100_000);
 
-    // a list of strings that are treated as resource locations for items
-    public static final ModConfigSpec.ConfigValue<List<? extends String>> ITEM_STRINGS = BUILDER
-            .comment("A list of items to log on common setup.")
-            .defineListAllowEmpty("items", List.of("minecraft:iron_ingot"), () -> "", Config::validateItemName);
+        CRAFTING_CALCULATION_PAUSING_INTERVAL = BUILDER
+            .comment("Planner iterations between AE2 pause checks. Higher values improve throughput at the cost of responsiveness.")
+            .defineInRange("craftingCalculationPausingInterval", 10_000, 1, 10_000_000);
 
-    static final ModConfigSpec SPEC = BUILDER.build();
+        RECURSIVE_INGREDIENT_RESERVE_ENABLED = BUILDER
+            .comment("Keep recursive intermediate ingredients available after planning a recursive crafting chain.")
+            .define("recursiveIngredientReserveEnabled", true);
 
-    private static boolean validateItemName(final Object obj) {
-        return obj instanceof String itemName && BuiltInRegistries.ITEM.containsKey(ResourceLocation.parse(itemName));
+        RECURSIVE_INGREDIENT_RESERVE_AMOUNT = BUILDER
+            .comment("Minimum number of batches retained for every recursive intermediate ingredient.")
+            .defineInRange("recursiveIngredientReserveAmount", 1L, 0L, Integer.MAX_VALUE);
+
+        PERFORMANCE_METRICS_ENABLED = BUILDER
+            .comment("Collect detailed crafting planner metrics for diagnostics.")
+            .define("performanceMetricsEnabled", false);
+
+        BUILDER.pop();
+        SPEC = BUILDER.build();
+    }
+
+    private Config() {
+    }
+
+    public static long recursiveIngredientReserveAmount() {
+        return RECURSIVE_INGREDIENT_RESERVE_ENABLED.get() ? RECURSIVE_INGREDIENT_RESERVE_AMOUNT.get() : 0;
     }
 }

@@ -1,0 +1,13 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    {
+      "item": "ae2:crafting_card"
+    }
+  ],
+  "result": {
+    "count": 1,
+    "id": "ae2cpi:force_crafting_card"
+  }
+}

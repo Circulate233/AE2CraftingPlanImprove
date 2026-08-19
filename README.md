@@ -1,25 +1,35 @@
+# AE2 Crafting Plan Improve
 
-Installation information
-=======
+AE2 Crafting Plan Improve is a NeoForge addon for Applied Energistics 2. It ports the AE2S Crafting Plan Improve to Minecraft 1.21.1 and focuses on two user-visible improvements:
 
-This template repository can be directly cloned to get you started with a new
-mod. Simply create a new repository cloned from this one, by following the
-instructions provided by [GitHub](https://docs.github.com/en/repositories/creating-and-managing-repositories/creating-a-repository-from-a-template).
+- Better crafting plan calculation for complex and recursive processing patterns.
+- Force-start incomplete plans, so you can submit a plan that is missing some inputs and supply them into the CPU later.
 
-Once you have your clone, simply open the repository in the IDE of your choice. The usual recommendation for an IDE is either IntelliJ IDEA or Eclipse.
+Instead of re-simulating the same pattern branches repeatedly, the planner builds a graph, solves recursive SCCs with a local planning pass, and memoizes reusable results. This makes recursive and multi-path plans more stable and faster to calculate.
 
-If at any point you are missing libraries in your IDE, or you've run into problems you can
-run `gradlew --refresh-dependencies` to refresh the local cache. `gradlew clean` to reset everything 
-{this does not affect your code} and then start the process again.
+Effect: in [Circulate233/PatternTest](https://github.com/Circulate233/PatternTest), a test mod that constructs an extreme crafting tree, the native AE algorithm takes about 43 seconds to calculate the plan (Note: This data was obtained on the author's device.). With this mod, the first calculation takes about 80 ms, and subsequent cached calculations take under 20 ms.
 
-Mapping Names:
-============
-By default, the MDK is configured to use the official mapping names from Mojang for methods and fields 
-in the Minecraft codebase. These names are covered by a specific license. All modders should be aware of this
-license. For the latest license text, refer to the mapping file itself, or the reference copy here:
-https://github.com/NeoForged/NeoForm/blob/main/Mojang.md
+For the vast majority of cases, the calculation will always be completed within 5ms.
 
-Additional Resources: 
-==========
-Community Documentation: https://docs.neoforged.net/  
-NeoForged Discord: https://discord.neoforged.net/
+## Upstream
+
+This project is based on [AppliedEnergistics/Applied-Energistics-2](https://github.com/AppliedEnergistics/Applied-Energistics-2).
+
+The improved planner comes from [Applied-Energistics-2-Supergiant](https://github.com/FormlessDragon/Applied-Energistics-2-Supergiant).
+
+## Features
+
+* Improved crafting planner based on the upstream graph/SCC calculation branch.
+* Support for positive-net recursive processing patterns(A -> B,B -> 2A).
+* Force-start incomplete crafting plans from the crafting confirmation screen.
+* Pseudo Crafting Card upgrade for Pattern Providers.
+* Temporary pseudo crafting from the Crafting Terminal.
+* Persistence for pseudo inventory, waiting inputs, recursive state, and temporary providers.
+* Configurable graph optimization, memoization cache, calculation pausing, recursive reserves, and performance metrics.
+
+## Compatibility
+
+* Minecraft 1.21.1
+* NeoForge 21.1.244
+* Applied Energistics 2 19.2.17
+* Java 21
