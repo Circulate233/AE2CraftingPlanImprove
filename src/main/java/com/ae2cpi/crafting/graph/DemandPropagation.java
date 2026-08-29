@@ -1,11 +1,14 @@
 package com.ae2cpi.crafting.graph;
 
 import appeng.api.stacks.KeyCounter;
+import appeng.api.config.Actionable;
 import com.ae2cpi.crafting.ImprovedCraftingCalculation;
+import com.ae2cpi.crafting.inv.CraftingSimulationState;
 import com.google.common.math.LongMath;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.objects.Reference2LongOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
+import org.jetbrains.annotations.Nullable;
 
 public class DemandPropagation {
     private final ImprovedCraftingCalculation calculation;
@@ -27,6 +30,7 @@ public class DemandPropagation {
     }
 
     private static void markLocalComponent(CraftingGraph graph, CraftingGraphTopology.Component component) {
+        graph.requireLegacyFallback();
         for (var node : component.nodes()) {
             node.setLocalComponentId(component.id());
             node.setCraftTimes(0);
@@ -83,6 +87,10 @@ public class DemandPropagation {
     }
 
     public void propagate(CraftingGraph graph) throws InterruptedException {
+        propagate(graph, null);
+    }
+
+    public void propagate(CraftingGraph graph, @Nullable CraftingSimulationState inventory) throws InterruptedException {
         var order = graph.getTopologicalOrder();
         var topology = graph.getTopology();
         var solvedComponents = new IntOpenHashSet();
@@ -94,7 +102,7 @@ public class DemandPropagation {
                 int componentId = topology.getComponentId(node);
                 if (solvedComponents.add(componentId)) {
                     var component = topology.getComponents().get(componentId);
-                    solveCyclicComponent(graph, topology, component);
+                    solveCyclicComponent(graph, topology, component, inventory);
                     propagateLocalComponentBoundary(graph, topology, component);
                 }
                 times = node.getCraftTimes();
@@ -115,7 +123,8 @@ public class DemandPropagation {
     }
 
     private void solveCyclicComponent(CraftingGraph graph, CraftingGraphTopology topology,
-                                      CraftingGraphTopology.Component component) {
+                                      CraftingGraphTopology.Component component,
+                                      @Nullable CraftingSimulationState inventory) {
         // Multi-pattern components cannot be solved from graph edge weights alone: expanded legacy closure can select
         // patterns and account for remainders that are intentionally absent from the graph. Keep that transaction local.
         if (component.nodes().size() != 1) {
@@ -163,10 +172,11 @@ public class DemandPropagation {
         // transaction; execution records the actually allocated/missing seed amounts.
         if (expandedNet <= 0 && !calculation.hasPositiveRecursiveNet(pattern)) {
             node.setCraftTimes(0);
-            feedback.markCycleCut(demand);
+            long seedRequired = Math.min(demand, feedback.amountPerCraft());
+            feedback.markCycleCut(seedRequired);
             long reserve = Math.max(1, feedback.amountPerCraft());
             feedback.setReserveDemand(reserve);
-            graph.setSccPlan(component.id(), nativePlan(component, node, feedback, demand, 0, 0, reserve));
+            graph.setSccPlan(component.id(), nativePlan(component, node, feedback, seedRequired, 0, 0, reserve));
             return;
         }
 

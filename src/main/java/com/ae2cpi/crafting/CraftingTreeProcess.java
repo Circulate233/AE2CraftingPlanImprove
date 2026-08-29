@@ -327,6 +327,9 @@ public class CraftingTreeProcess {
             return;
         }
 
+        if (preview.intermediateFinalOutputAmount() > 0) {
+            this.job.addIntermediateFinalOutput(preview.intermediateFinalOutputAmount());
+        }
         this.job.applyRecursiveMissingSeedPreview(preview.clearedRecursiveMissingSeeds(),
             preview.recursiveMissingSeeds());
         this.reusablePreview = null;
@@ -405,6 +408,12 @@ public class CraftingTreeProcess {
         throws CraftBranchFailure, InterruptedException {
         long outputCount = getOutputCount(this.job.getOutput());
         if (intermediateAmount <= 0 || outputCount <= 0 || !this.parent.getWhat().equals(this.job.getOutput())) {
+            return;
+        }
+        // A recursive final-output marker is the amount that must remain available to the
+        // executing job. Re-requesting this process would consume the same marker again and
+        // scale its seed inputs with the requested batch size.
+        if (this.job.isRecursiveFinalOutputInput(this.parent.getWhat())) {
             return;
         }
         var skippedInput = getSkippedRecursiveFinalOutputInput();

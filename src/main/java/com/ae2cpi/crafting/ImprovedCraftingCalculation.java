@@ -26,6 +26,7 @@ import appeng.api.networking.crafting.ICraftingPlan;
 import appeng.api.networking.crafting.ICraftingProvider;
 import appeng.api.networking.crafting.ICraftingService;
 import appeng.api.networking.crafting.ICraftingSimulationRequester;
+import appeng.api.storage.AEKeyFilter;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
 import appeng.api.stacks.KeyCounter;
@@ -64,7 +65,6 @@ import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Collection;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -155,6 +155,7 @@ public class ImprovedCraftingCalculation {
     @Nullable
     private KeyCounter reserveProtectedMissingSeeds = null;
     private boolean applyingRecursiveIngredientReserve = false;
+    private boolean preserveGraphForMetadata = false;
     private boolean recursiveReserveBlockedByMissingSeed = false;
     private boolean localUnitMode = false;
     private @Nullable Set<AEKey> localUnitScope;
@@ -266,10 +267,7 @@ public class ImprovedCraftingCalculation {
         if (cached.size() > NetworkCraftingSimulationState.SNAPSHOT_SUBSET_THRESHOLD) {
             var graph = serviceState.peekCachedGraph(output);
             if (graph != null) {
-                var keys = new ObjectOpenHashSet<AEKey>();
-                for (var node : graph.getAllNodes()) {
-                    keys.add(node.getWhat());
-                }
+                var keys = graph.getSnapshotKeys();
                 return new NetworkCraftingSimulationState(cached, keys);
             }
         }
@@ -594,7 +592,7 @@ public class ImprovedCraftingCalculation {
             : this.planningSnapshot.canEmitFor(what);
     }
 
-    public @Nullable AEKey getFuzzyCraftable(AEKey what, appeng.api.storage.AEKeyFilter filter) {
+    public @Nullable AEKey getFuzzyCraftable(AEKey what, AEKeyFilter filter) {
         return this.planningSnapshot == null
             ? this.craftingService.getFuzzyCraftable(what, filter)
             : this.planningSnapshot.getFuzzyCraftable(what, filter);
@@ -864,7 +862,9 @@ public class ImprovedCraftingCalculation {
         this.recursiveFinalOutputInputs.clear();
         this.recursiveReserveCandidates.clear();
         this.recursiveDisplayRequests.clear();
-        this.graph = null;
+        if (!this.preserveGraphForMetadata) {
+            this.graph = null;
+        }
         tree.resetPossible();
 
         final boolean logCrafting = AELog.isCraftingLogEnabled();
@@ -947,6 +947,33 @@ public class ImprovedCraftingCalculation {
             recordPerformanceCount("graphCacheHit", 1);
         }
         this.graph = graph;
+        if (!this.captureDisplay && graph.requiresLegacyFallback()) {
+            try {
+                this.preserveGraphForMetadata = true;
+                var result = runCraftAttempt(productionAmount, productionAmount);
+                this.graph = graph;
+                this.preserveGraphForMetadata = false;
+                return result;
+            } finally {
+                service.putCachedGraph(this.output, graphLease, graph);
+            }
+        }
+        if (graph.getTopology().isCondensed()) {
+            for (var component : graph.getTopology().getComponents()) {
+                if (!this.captureDisplay && component.cyclic() && component.nodes().size() > 1) {
+                    graph.requireLegacyFallback();
+                    try {
+                        this.preserveGraphForMetadata = true;
+                        var result = runCraftAttempt(productionAmount, productionAmount);
+                        this.graph = graph;
+                        this.preserveGraphForMetadata = false;
+                        return result;
+                    } finally {
+                        service.putCachedGraph(this.output, graphLease, graph);
+                    }
+                }
+            }
+        }
         try {
             return runGraphBasedAttemptBody(graph, productionAmount, graphCalculationStart);
         } finally {
@@ -970,10 +997,16 @@ public class ImprovedCraftingCalculation {
         recordPerformanceCount("sccUnits", sccUnits);
 
         var propagation = new DemandPropagation(this);
+        var planningInventory = new ChildCraftingSimulationState(this.networkInv);
         timed("propagateDemand", () -> {
-            propagation.propagate(graph);
+            propagation.propagate(graph, planningInventory);
             return null;
         });
+        if (!this.captureDisplay && graph.requiresLegacyFallback()) {
+            var result = runCraftAttempt(productionAmount, productionAmount);
+            this.graph = graph;
+            return result;
+        }
         boolean hasLocalComponents = false;
         if (topology.isCondensed()) {
             for (var component : topology.getComponents()) {
@@ -1586,6 +1619,12 @@ public class ImprovedCraftingCalculation {
             }
         }
         return null;
+    }
+
+    @Nullable
+    RecursiveSeed getMissingRecursiveSeedForRequest(AEKey what) {
+        var recursiveNet = getRecursiveNet(what);
+        return recursiveNet == null ? null : getMissingRecursiveSeed(recursiveNet, what);
     }
 
     private void addRecursiveMissingSeed(AEKey what, long amount) {
@@ -2564,7 +2603,7 @@ public class ImprovedCraftingCalculation {
     private record CraftAttempt(String description, Stopwatch stopwatch) {
     }
 
-    private record RecursiveSeed(AEKey what, long amount) {
+    record RecursiveSeed(AEKey what, long amount) {
     }
 
     private static final class RecursiveNetKey {

@@ -10,6 +10,8 @@ import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectList;
 import it.unimi.dsi.fastutil.objects.ObjectLists;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
+import it.unimi.dsi.fastutil.objects.ObjectSet;
+import it.unimi.dsi.fastutil.objects.ObjectSets;
 import it.unimi.dsi.fastutil.objects.Reference2ObjectMap;
 import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import org.jetbrains.annotations.Nullable;
@@ -29,6 +31,8 @@ public class CraftingGraph {
     private CraftingGraphNode rootNode;
     private CraftingGraphTopology topology;
     private Object2ObjectMap<AEKey, CraftingGraphNode> nodeByWhat;
+    private boolean requiresLegacyFallback;
+    private ObjectSet<AEKey> snapshotKeys;
 
     @Nullable
     public CraftingGraphNode getNode(NodeKey key) {
@@ -45,6 +49,7 @@ public class CraftingGraph {
         topology = null;
         cyclicKeys.clear();
         nodeByWhat = null;
+        snapshotKeys = null;
     }
 
     public List<CraftingGraphNode> getAllNodes() {
@@ -70,6 +75,28 @@ public class CraftingGraph {
 
     public void setRootNode(CraftingGraphNode rootNode) {
         this.rootNode = rootNode;
+    }
+
+    public synchronized ObjectSet<AEKey> getSnapshotKeys() {
+        if (snapshotKeys == null) {
+            var keys = new ObjectOpenHashSet<AEKey>();
+            for (var node : nodesInCreationOrder) {
+                keys.add(node.getWhat());
+                for (var edge : node.getInputs()) {
+                    keys.add(edge.inputKey());
+                }
+            }
+            snapshotKeys = ObjectSets.unmodifiable(keys);
+        }
+        return snapshotKeys;
+    }
+
+    public boolean requiresLegacyFallback() {
+        return requiresLegacyFallback;
+    }
+
+    public void requireLegacyFallback() {
+        requiresLegacyFallback = true;
     }
 
     /**

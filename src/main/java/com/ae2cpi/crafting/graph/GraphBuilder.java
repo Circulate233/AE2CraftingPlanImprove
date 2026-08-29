@@ -1,6 +1,7 @@
 package com.ae2cpi.crafting.graph;
 
 import appeng.api.crafting.IPatternDetails;
+import appeng.api.storage.AEKeyFilter;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
 import com.ae2cpi.crafting.ImprovedCraftingCalculation;
@@ -110,6 +111,9 @@ public class GraphBuilder {
             this.patternLookupNanos += System.nanoTime() - patternStart;
         }
         if (patterns.isEmpty()) {
+            if (!root && calc.getFuzzyCraftable(what, AEKeyFilter.none()) != null) {
+                graph.requireLegacyFallback();
+            }
             if (root) {
                 var nodeKey = new CraftingGraph.NodeKey(what, null);
                 var leaf = new CraftingGraphNode(what, null, List.of(), 1, false, true);
@@ -143,10 +147,17 @@ public class GraphBuilder {
             localUnit = true;
             localReason = "unsupported-pattern-semantics";
         }
+        if (localUnit || pseudo) {
+            graph.requireLegacyFallback();
+        }
         var node = new CraftingGraphNode(what, primaryPattern, patterns, primaryPattern.getOutputs(), outputAmount,
             localUnit, false, localReason);
         graph.putNode(nodeKey, node);
         this.nodeCount++;
+
+        if (localUnit || pseudo) {
+            return node;
+        }
 
         requestStack.add(what);
         calc.handlePausing();
