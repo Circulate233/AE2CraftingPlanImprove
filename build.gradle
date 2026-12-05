@@ -121,9 +121,11 @@ configurations {
 }
 
 dependencies {
-    implementation "org.appliedenergistics:appliedenergistics2:19.2.17"
-    implementation "curse.maven:ae2-crafting-tree-1086241:7182163"
-    implementation "curse.maven:merequester-688367:8285803"
+    implementation "org.appliedenergistics:appliedenergistics2:${ae2_version}"
+    compileOnly "curse.maven:ae2-crafting-tree-1086241:7182163"
+    compileOnly "curse.maven:merequester-688367:8285803"
+    localRuntime "curse.maven:ae2-crafting-tree-1086241:7182163"
+    localRuntime "curse.maven:merequester-688367:8285803"
 
     compileOnly "com.google.guava:guava:32.1.2-jre"
     compileOnly "it.unimi.dsi:fastutil:8.5.12"

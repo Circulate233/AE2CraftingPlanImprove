@@ -1,5 +1,6 @@
 package com.ae2cpi.crafting.inv;
 
+import appeng.api.config.Actionable;
 import appeng.api.crafting.IPatternDetails;
 import appeng.api.stacks.KeyCounter;
 import com.ae2cpi.crafting.PseudoPatternDetails;
@@ -92,13 +93,7 @@ public final class CraftingSimulationDiff {
         if (!canApplyTo(parent)) {
             throw new IllegalStateException("Crafting diff cannot be applied to parent state");
         }
-        var snapshot = parent.snapshot();
-        try {
-            parent.applyDiff(this);
-        } catch (RuntimeException | Error failure) {
-            parent.restore(snapshot);
-            throw failure;
-        }
+        parent.applyDiff(this);
     }
 
     public boolean canApplyTo(CraftingSimulationState parent) {
@@ -112,7 +107,7 @@ public final class CraftingSimulationDiff {
         }
         for (var entry : this.pseudoItems) {
             if (entry.getLongValue() < 0
-                && parent.getPseudoItems().get(entry.getKey()) < -entry.getLongValue()) {
+                && parent.extractPseudo(entry.getKey(), -entry.getLongValue(), Actionable.SIMULATE) < -entry.getLongValue()) {
                 return false;
             }
         }

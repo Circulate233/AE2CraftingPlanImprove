@@ -11,7 +11,7 @@ public final class CraftingCpuMergeSelector {
     public static CraftingCPUCluster findBest(
             Iterable<CraftingCPUCluster> cpus, ICraftingPlan plan,
             IActionSource source) {
-        if (plan.simulation()) {
+        if (!ForceCraftingPlanView.canSubmit(plan, true)) {
             return null;
         }
 

@@ -2,8 +2,8 @@ package com.ae2cpi.crafting.graph;
 
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.KeyCounter;
+import com.ae2cpi.crafting.KeyAmounts;
 import com.ae2cpi.crafting.ImprovedCraftingCalculation;
-import com.google.common.math.LongMath;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import it.unimi.dsi.fastutil.objects.Reference2LongMap;
 import it.unimi.dsi.fastutil.objects.Reference2LongMaps;
@@ -19,8 +19,17 @@ import java.util.List;
  * Immutable SCC planning result. A local plan is intentionally component scoped.
  */
 public final class SccPlan {
+    public record SeedLedger(long required, long allocated, long missing, long reserve) {
+        public SeedLedger {
+            if (required < 0 || allocated < 0 || missing < 0 || reserve < 0) {
+                throw new IllegalArgumentException("SCC seed ledger values must be non-negative");
+            }
+        }
+    }
+
     private final int componentId;
     private final boolean local;
+    private final boolean ring;
     private final List<CraftingGraphNode> nodes;
     private final Reference2LongMap<CraftingGraphNode> craftTimes;
     private final Reference2LongMap<CraftingGraphNode> plannedOutput;
@@ -31,8 +40,16 @@ public final class SccPlan {
                     Reference2LongMap<CraftingGraphNode> craftTimes,
                     Reference2LongMap<CraftingGraphNode> plannedOutput,
                     Reference2ObjectMap<CraftingGraphEdge, SeedLedger> seeds, KeyCounter boundaryDemands) {
+        this(componentId, local, false, nodes, craftTimes, plannedOutput, seeds, boundaryDemands);
+    }
+
+    private SccPlan(int componentId, boolean local, boolean ring, List<CraftingGraphNode> nodes,
+                    Reference2LongMap<CraftingGraphNode> craftTimes,
+                    Reference2LongMap<CraftingGraphNode> plannedOutput,
+                    Reference2ObjectMap<CraftingGraphEdge, SeedLedger> seeds, KeyCounter boundaryDemands) {
         this.componentId = componentId;
         this.local = local;
+        this.ring = ring;
         // The node list is always the frozen component list from the topology; wrapping avoids a redundant copy.
         this.nodes = Collections.unmodifiableList(nodes);
         this.craftTimes = Reference2LongMaps.unmodifiable(craftTimes);
@@ -48,6 +65,17 @@ public final class SccPlan {
                                      Reference2LongMap<CraftingGraphNode> plannedOutput,
                                      Reference2ObjectMap<CraftingGraphEdge, SeedLedger> seeds) {
         return new SccPlan(componentId, false, nodes, craftTimes, plannedOutput, seeds, new KeyCounter());
+    }
+
+    /**
+     * A ring planned natively, see DemandPropagation#solveRing.
+     *
+     */
+    public static SccPlan ringPlan(int componentId, List<CraftingGraphNode> nodes,
+                                   Reference2LongMap<CraftingGraphNode> craftTimes,
+                                   Reference2LongMap<CraftingGraphNode> plannedOutput,
+                                   Reference2ObjectMap<CraftingGraphEdge, SeedLedger> seeds) {
+        return new SccPlan(componentId, false, true, nodes, craftTimes, plannedOutput, seeds, new KeyCounter());
     }
 
     public static SccPlan localPlan(int componentId, List<CraftingGraphNode> nodes,
@@ -71,7 +99,7 @@ public final class SccPlan {
                 boolean allocatedSeed = delta.realRecursiveSeeds().contains(key);
                 if (missing <= 0 && reserve <= 0 && !allocatedSeed) continue;
                 long allocated = allocatedSeed ? edge.amountPerCraft() : 0;
-                long required = LongMath.saturatedAdd(allocated, missing);
+                long required = KeyAmounts.add(key, allocated, missing);
                 seeds.put(edge, new SeedLedger(required, allocated, missing, reserve));
                 assignedKeys.add(key);
             }
@@ -93,6 +121,10 @@ public final class SccPlan {
 
     public boolean local() {
         return local;
+    }
+
+    public boolean ring() {
+        return ring;
     }
 
     public List<CraftingGraphNode> nodes() {
@@ -121,14 +153,6 @@ public final class SccPlan {
                 edge.markCycleCut(seed.required());
                 edge.recordSeedResult(seed.allocated(), seed.missing());
                 edge.setReserveDemand(seed.reserve());
-            }
-        }
-    }
-
-    public record SeedLedger(long required, long allocated, long missing, long reserve) {
-        public SeedLedger {
-            if (required < 0 || allocated < 0 || missing < 0 || reserve < 0) {
-                throw new IllegalArgumentException("SCC seed ledger values must be non-negative");
             }
         }
     }

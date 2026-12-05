@@ -12,10 +12,14 @@ import appeng.crafting.CraftingLink;
 import appeng.crafting.execution.CraftingCpuLogic;
 import appeng.crafting.execution.ElapsedTimeTracker;
 import appeng.crafting.execution.ExecutingCraftingJob;
+import appeng.crafting.inv.ICraftingInventory;
 import appeng.crafting.inv.ListCraftingInventory;
 import com.ae2cpi.crafting.CraftingCompatibilityRegistry;
 import com.ae2cpi.crafting.CraftingPlan;
 import com.ae2cpi.crafting.CraftingTaskMapView;
+import com.ae2cpi.crafting.CraftingSeedReservations;
+import com.ae2cpi.crafting.CraftingDispatchOrder;
+import com.ae2cpi.force.ForceCraftingPlanView;
 import com.ae2cpi.crafting.ExecutingCraftingJobExtension;
 import com.ae2cpi.crafting.ExecutingCraftingJobNbt;
 import com.ae2cpi.crafting.ExecutingCraftingJobState;
@@ -171,6 +175,25 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
                 ae2cpi$addTemporaryPattern(details);
             }
         }
+        if (data.contains("ae2cpi$dispatchOrder", Tag.TAG_LIST)) {
+            var definitions = data.getList("ae2cpi$dispatchPatterns", Tag.TAG_COMPOUND);
+            var patterns = new ArrayList<IPatternDetails>();
+            var taskView = ae2cpi$tasks();
+            for (int i = 0; i < definitions.size(); i++) {
+                var item = definitions.getCompound(i);
+                var key = AEItemKey.fromTag(registries, item);
+                var pattern = key == null ? null : PatternDetailsHelper.decodePattern(key, level);
+                if (pattern == null) throw new IllegalArgumentException("Unknown pattern in crafting dispatch order");
+                if (item.getBoolean(ExecutingCraftingJobNbt.PSEUDO)) pattern = PseudoPatternDetails.wrap(pattern);
+                var canonical = ae2cpi$findCanonicalTaskPattern(taskView, pattern);
+                patterns.add(canonical == null ? pattern : canonical);
+            }
+            ae2cpi$dispatch = CraftingDispatchOrder.readFromNBT(data.getList("ae2cpi$dispatchOrder", Tag.TAG_COMPOUND),
+                patterns, pattern -> {
+                    var task = (ExecutingCraftingTaskExtension) taskView.get(pattern);
+                    return task == null ? 0 : task.ae2cpi$getValue();
+                });
+        }
     }
 
     @Inject(method = "writeToNBT", at = @At("RETURN"), cancellable = true, require = 1)
@@ -204,6 +227,17 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
             temporaryPatterns.add(PseudoPatternDetails.unwrap(provider.pattern()).getDefinition().toTag(registries));
         }
         data.put(ExecutingCraftingJobNbt.TEMPORARY_PATTERNS, temporaryPatterns);
+        if (ae2cpi$dispatch != null) {
+            var patterns = new ArrayList<>(ae2cpi$tasks().keySet());
+            var definitions = new ListTag();
+            for (var pattern : patterns) {
+                var definition = PseudoPatternDetails.unwrap(pattern).getDefinition().toTag(registries);
+                definition.putBoolean(ExecutingCraftingJobNbt.PSEUDO, PseudoPatternDetails.isPseudo(pattern));
+                definitions.add(definition);
+            }
+            data.put("ae2cpi$dispatchPatterns", definitions);
+            data.put("ae2cpi$dispatchOrder", ae2cpi$dispatch.writeToNBT(patterns::indexOf));
+        }
         callback.setReturnValue(data);
     }
 
@@ -228,6 +262,36 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
     @Override
     public Map<IPatternDetails, MergedCraftingTask> ae2cpi$mergedTasks() {
         return ae2cpi$mergedTasks;
+    }
+
+    @Unique
+    private CraftingSeedReservations ae2cpi$reservations;
+
+    @Unique
+    private CraftingDispatchOrder ae2cpi$dispatch;
+
+    @Override
+    public ICraftingInventory ae2cpi$protectSeeds(IPatternDetails pattern, ICraftingInventory inventory) {
+        if (ae2cpi$dispatch != null) return ae2cpi$dispatch.protect(pattern, inventory);
+        if (tasks.size() + ae2cpi$mergedTasks.size() <= 1) return inventory;
+        if (ae2cpi$reservations == null) {
+            var view = ae2cpi$tasks();
+            ae2cpi$reservations = new CraftingSeedReservations(view.keySet(), key -> {
+                var task = (ExecutingCraftingTaskExtension) view.get(key);
+                return task == null ? 0 : task.ae2cpi$getValue();
+            });
+        }
+        return ae2cpi$reservations.protect(pattern, inventory);
+    }
+
+    @Override
+    public int ae2cpi$dispatchLimit(IPatternDetails pattern, int maximum) {
+        return ae2cpi$dispatch == null ? maximum : ae2cpi$dispatch.limit(pattern, maximum);
+    }
+
+    @Override
+    public void ae2cpi$dispatchAccepted(IPatternDetails pattern, int count) {
+        if (ae2cpi$dispatch != null) ae2cpi$dispatch.accepted(pattern, count);
     }
 
     @Override
@@ -287,22 +351,35 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
             }
         }
 
+        var key = finalOutput.what();
         long addedFinalOutput = plan.finalOutput().amount();
-        remainingAmount = LongMath.saturatedAdd(remainingAmount, addedFinalOutput);
-        ae2cpi$totalFinalOutputAmount = LongMath.saturatedAdd(
-            ae2cpi$totalFinalOutputAmount, addedFinalOutput);
-        finalOutput = new GenericStack(finalOutput.what(), ae2cpi$totalFinalOutputAmount);
-        ae2cpi$planBytes = LongMath.saturatedAdd(ae2cpi$planBytes, plan.bytes());
+        long mergedTotal = Math.addExact(ae2cpi$totalFinalOutputAmount, addedFinalOutput);
+        long mergedRemaining = Math.addExact(remainingAmount, addedFinalOutput);
+        long mergedIntermediate = ae2cpi$remainingIntermediateFinalOutput;
         if (plan instanceof CraftingPlan craftingPlan) {
-            ae2cpi$remainingIntermediateFinalOutput = LongMath.saturatedAdd(
-                ae2cpi$remainingIntermediateFinalOutput, craftingPlan.intermediateFinalOutputAmount());
+            mergedIntermediate = Math.addExact(mergedIntermediate,
+                craftingPlan.intermediateForSubmission(remainingMissing.get(key)));
         }
+        if (ae2cpi$dispatch != null || !CraftingDispatchOrder.forPlan(plan).isEmpty()) {
+            if (ae2cpi$dispatch == null) {
+                var currentTasks = ae2cpi$tasks();
+                ae2cpi$dispatch = new CraftingDispatchOrder(CraftingDispatchOrder.unordered(currentTasks.keySet(),
+                    pattern -> ((ExecutingCraftingTaskExtension) currentTasks.get(pattern)).ae2cpi$getValue()));
+            }
+            ae2cpi$dispatch.append(plan);
+        }
+        remainingAmount = mergedRemaining;
+        ae2cpi$totalFinalOutputAmount = mergedTotal;
+        ae2cpi$remainingIntermediateFinalOutput = mergedIntermediate;
+        finalOutput = new GenericStack(key, mergedTotal);
+        ae2cpi$planBytes = LongMath.saturatedAdd(ae2cpi$planBytes, plan.bytes());
         ae2cpi$temporaryProviders.putAll(temporaryProviders);
 
         for (var delta : waitingDeltas) {
             waitingFor.insert(delta.key(), delta.amount(), Actionable.MODULATE);
             ((ElapsedTimeTrackerAccessor) timeTracker).ae2cpi$addMaxItems(delta.amount(), delta.type());
         }
+        ae2cpi$reservations = null;
         var taskView = ae2cpi$tasks();
         for (var delta : taskDeltas) {
             var canonicalPattern = ae2cpi$findCanonicalTaskPattern(taskView, delta.pattern());
@@ -338,10 +415,18 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
 
     @Override
     public void ae2cpi$importPlan(ICraftingPlan plan) {
+        long waitingForFinalInput = 0;
+        if (plan instanceof ForceCraftingPlanView forcePlan) {
+            var key = plan.finalOutput().what();
+            plan = forcePlan.delegate();
+            waitingForFinalInput = forcePlan.waitingFor().get(key) - plan.emittedItems().get(key);
+        }
+        var order = CraftingDispatchOrder.forPlan(plan);
+        ae2cpi$dispatch = order.isEmpty() ? null : new CraftingDispatchOrder(order);
         ae2cpi$planBytes = plan.bytes();
         ae2cpi$totalFinalOutputAmount = plan.finalOutput().amount();
         ae2cpi$remainingIntermediateFinalOutput = plan instanceof CraftingPlan craftingPlan
-            ? craftingPlan.intermediateFinalOutputAmount() : 0;
+            ? craftingPlan.intermediateForSubmission(waitingForFinalInput) : 0;
         if (plan instanceof TemporaryProviderPlan temporaryPlan) {
             for (ICraftingProvider provider : temporaryPlan.ae2cpi$temporaryProviders()) {
                 for (IPatternDetails pattern : provider.getAvailablePatterns()) {
@@ -394,6 +479,8 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
 
     @Override
     public void ae2cpi$clearExtendedState() {
+        ae2cpi$reservations = null;
+        ae2cpi$dispatch = null;
         ae2cpi$pseudoInventory.clear();
         ae2cpi$temporaryProviders.clear();
         ae2cpi$mergedTasks.clear();

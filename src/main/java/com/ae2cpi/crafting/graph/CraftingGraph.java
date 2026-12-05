@@ -31,7 +31,9 @@ public class CraftingGraph {
     private CraftingGraphNode rootNode;
     private CraftingGraphTopology topology;
     private Object2ObjectMap<AEKey, CraftingGraphNode> nodeByWhat;
+    private boolean alternatives;
     private boolean requiresLegacyFallback;
+    private boolean attemptRequiresLegacyFallback;
     private ObjectSet<AEKey> snapshotKeys;
 
     @Nullable
@@ -61,11 +63,7 @@ public class CraftingGraph {
     }
 
     public int getEdgeCount() {
-        int count = 0;
-        for (var node : nodesInCreationOrder) {
-            count += node.getInputs().size();
-        }
-        return count;
+        return getTopology().edgeCount();
     }
 
     @Nullable
@@ -91,8 +89,20 @@ public class CraftingGraph {
         return snapshotKeys;
     }
 
+    void markAlternatives() {
+        alternatives = true;
+    }
+
+    public boolean hasAlternatives() {
+        return alternatives;
+    }
+
     public boolean requiresLegacyFallback() {
-        return requiresLegacyFallback;
+        return requiresLegacyFallback || attemptRequiresLegacyFallback;
+    }
+
+    void requireLegacyFallbackForAttempt() {
+        attemptRequiresLegacyFallback = true;
     }
 
     public void requireLegacyFallback() {
@@ -186,6 +196,7 @@ public class CraftingGraph {
             node.setLocalComponentId(-1);
             node.clearPlannedBoundaryDemands();
         }
+        attemptRequiresLegacyFallback = false;
         localComponentPlans.clear();
         sccPlans.clear();
         localUnitPlans.clear();

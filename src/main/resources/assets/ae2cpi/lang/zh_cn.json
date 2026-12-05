@@ -24,5 +24,9 @@
   "ae2cpi.pseudo_crafting_card.line1": "插入样板供应器后，发出的样板会直接完成，不再等待产物返回。",
   "ae2cpi.pseudo_crafting_card.line2": "伪产物会继续作为后续合成依赖使用，并可拉起后续样板。",
   "item.ae2cpi.pseudo_crafting_card": "伪合成卡",
-  "item.ae2cpi.force_crafting_card": "强制合成卡"
+  "item.ae2cpi.force_crafting_card": "强制合成卡",
+  "ae2cpi.crafting_replay_limit": "无法在 %3$s 轮模拟内验证 %1$s × %2$s 的合成计划。",
+  "ae2cpi.crafting_recipe_stalled": "%1$s × %2$s 的计划在 %3$s 处停滞，尚余 %4$s 次加工。",
+  "ae2cpi.crafting_shortage_resolution_limit": "无法在 %3$s 次尝试内解决 %1$s × %2$s 的缺失输入。",
+  "ae2cpi.crafting_plan_unbalanced": "%1$s × %2$s 的计划缺少 %3$s × %4$s。"
 }

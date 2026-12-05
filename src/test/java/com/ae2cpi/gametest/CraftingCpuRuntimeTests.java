@@ -62,6 +62,10 @@ public final class CraftingCpuRuntimeTests {
 
     @TestPlotGenerator
     public static void generate(TestPlotCollection tests) {
+        tests.add(ResourceLocation.fromNamespaceAndPath(AE2CraftingPlanImprove.MODID, "crafting_plan_conversions"),
+            CraftingCpuRuntimeTests::buildConversions);
+        tests.add(ResourceLocation.fromNamespaceAndPath(AE2CraftingPlanImprove.MODID, "crafting_plan_assembler"),
+            CraftingCpuRuntimeTests::buildAssembler);
         tests.add(
             ResourceLocation.fromNamespaceAndPath(AE2CraftingPlanImprove.MODID, "crafting_cpu_runtime"),
             CraftingCpuRuntimeTests::build);
@@ -100,7 +104,16 @@ public final class CraftingCpuRuntimeTests {
         timeoutTicks = 400,
         setupTicks = 30)
     public static void craftingCpuRecursiveIntermediate(GameTestHelper rawHelper) {
-        testRecursiveIntermediate(new PlotTestHelper(new BlockPos(1, 1, 5), rawHelper.testInfo));
+        testRecursiveIntermediate(new PlotTestHelper(new BlockPos(1, 1, 5), rawHelper.testInfo), false);
+    }
+
+    @GameTest(
+        templateNamespace = AE2CraftingPlanImprove.MODID,
+        template = "crafting_cpu_recursive_intermediate",
+        timeoutTicks = 400,
+        setupTicks = 30)
+    public static void craftingCpuReceivesSeedBeforeSubmission(GameTestHelper rawHelper) {
+        testRecursiveIntermediate(new PlotTestHelper(new BlockPos(1, 1, 5), rawHelper.testInfo), true);
     }
 
     @GameTest(
@@ -148,6 +161,120 @@ public final class CraftingCpuRuntimeTests {
         testForceCraftingCardInterface(new PlotTestHelper(new BlockPos(1, 1, 5), rawHelper.testInfo));
     }
 
+    @GameTest(templateNamespace = "ae2cpi", template = "crafting_plan_assembler", timeoutTicks = 400, setupTicks = 30)
+    public static void nativeAssemblerPlanHandsRecipeCallbacksToTheTickThread(GameTestHelper rawHelper) {
+        var helper = new PlotTestHelper(new BlockPos(1, 1, 5), rawHelper.testInfo);
+        var request = new PlanRequest(helper, AEItemKey.of(Items.STICK), 40);
+        helper.startSequence().thenWaitUntil(request::tick).thenExecute(() -> {
+            var plan = request.plan();
+            helper.check(plan.missingItems().isEmpty(), "encoded stick recipe reported missing inputs");
+            helper.check(plan.usedItems().get(AEItemKey.of(Items.OAK_PLANKS)) == 20,
+                "assembler did not account for two planks per craft");
+            helper.check(plan.patternTimes().values().stream().mapToLong(Long::longValue).sum() == 10,
+                "assembler plan has the wrong batch count");
+        }).thenSucceed();
+    }
+
+    @GameTest(templateNamespace = "ae2cpi", template = "crafting_plan_conversions", timeoutTicks = 400, setupTicks = 30)
+    public static void conversionPlanRunsAfterRejectedPushAndReload(GameTestHelper rawHelper) {
+        var helper = new PlotTestHelper(new BlockPos(1, 1, 5), rawHelper.testInfo);
+        com.ae2cpi.crafting.CraftingServiceExtensionRegistry.state(helper.getGrid(GRID_POS))
+            .setRecursiveIngredientReserveAmount(0);
+        var request = new PlanRequest(helper, AEItemKey.of(Items.DIAMOND), 1);
+        helper.startSequence().thenWaitUntil(request::tick).thenExecute(() -> executeConversionWitness(helper, request.plan()))
+            .thenSucceed();
+    }
+
+    private static void buildConversions(PlotBuilder plot) {
+        craftingCube(plot);
+        plot.cable("0 0 -2");
+        plot.blockEntity(PROVIDER_POS, AEBlocks.PATTERN_PROVIDER, provider -> {
+            provider.getLogic().getPatternInv().addItems(PatternDetailsHelper.encodeProcessingPattern(
+                List.of(new GenericStack(AEItemKey.of(Items.STONE), 1), new GenericStack(AEItemKey.of(Items.DIRT), 1)),
+                List.of(new GenericStack(AEItemKey.of(Items.COBBLESTONE), 2))));
+            provider.getLogic().getPatternInv().addItems(PatternDetailsHelper.encodeProcessingPattern(
+                List.of(new GenericStack(AEItemKey.of(Items.STONE), 1), new GenericStack(AEItemKey.of(Items.COBBLESTONE), 1)),
+                List.of(new GenericStack(AEItemKey.of(Items.DIRT), 2))));
+            provider.getLogic().getPatternInv().addItems(PatternDetailsHelper.encodeProcessingPattern(
+                List.of(new GenericStack(AEItemKey.of(Items.DIRT), 2)), List.of(new GenericStack(AEItemKey.of(Items.STONE), 2))));
+            provider.getLogic().getPatternInv().addItems(PatternDetailsHelper.encodeProcessingPattern(
+                List.of(new GenericStack(AEItemKey.of(Items.STONE), 1), new GenericStack(AEItemKey.of(Items.COBBLESTONE), 2)),
+                List.of(new GenericStack(AEItemKey.of(Items.DIAMOND), 1))));
+        });
+        plot.block("1 0 -3", Blocks.CHEST);
+        plot.cable("0 0 -4");
+        var cell = plot.drive(new BlockPos(0, 0, -5)).addItemCell64k();
+        cell.add(Items.STONE, 1);
+        cell.add(Items.DIRT, 1);
+        cell.add(Items.COBBLESTONE, 1);
+        plot.creativeEnergyCell("0 -1 -5");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void buildAssembler(PlotBuilder plot) {
+        craftingCube(plot);
+        plot.cable("0 0 -2");
+        plot.blockEntity(PROVIDER_POS, AEBlocks.PATTERN_PROVIDER, provider -> {
+            var holder = provider.getLevel().getRecipeManager().byKey(ResourceLocation.withDefaultNamespace("stick"))
+                .orElseThrow();
+            var recipe = (net.minecraft.world.item.crafting.RecipeHolder<net.minecraft.world.item.crafting.CraftingRecipe>) holder;
+            var inputs = new ItemStack[9];
+            java.util.Arrays.fill(inputs, ItemStack.EMPTY);
+            inputs[0] = new ItemStack(Items.OAK_PLANKS);
+            inputs[3] = new ItemStack(Items.OAK_PLANKS);
+            provider.getLogic().getPatternInv().addItems(PatternDetailsHelper.encodeCraftingPattern(
+                recipe, inputs, new ItemStack(Items.STICK, 4), true, false));
+        });
+        plot.block("1 0 -3", Blocks.CHEST);
+        plot.cable("0 0 -4");
+        plot.drive(new BlockPos(0, 0, -5)).addItemCell64k().add(Items.OAK_PLANKS, 64);
+        plot.creativeEnergyCell("0 -1 -5");
+    }
+
+    private static void executeConversionWitness(PlotTestHelper helper, ICraftingPlan plan) {
+        var grid = helper.getGrid(GRID_POS);
+        helper.check(plan.missingItems().isEmpty(), "finite conversion plan reported missing inputs");
+        helper.check(!com.ae2cpi.crafting.CraftingDispatchOrder.forPlan(plan).isEmpty(), "conversion has no execution witness");
+        var cluster = ((CraftingServiceAccessor) grid.getCraftingService()).ae2cpi$getCraftingCpuClusters().iterator().next();
+        var logic = cluster.craftingLogic;
+        var submit = ((ForceCraftingCpuCluster) (Object) cluster).ae2cpi$submitJob(
+            grid, plan, new MachineSource(grid::getPivot), null, false);
+        helper.check(submit.successful(), "conversion plan could not be submitted");
+        var chest = (net.minecraft.world.Container) helper.getBlockEntity(new BlockPos(1, 0, -3));
+        for (int i = 0; i < chest.getContainerSize(); i++) chest.setItem(i, new ItemStack(Items.STONE, 64));
+        helper.check(logic.executeCrafting(1, (CraftingService) grid.getCraftingService(), grid.getEnergyService(), helper.getLevel()) == 0,
+            "a rejected provider push advanced the conversion witness");
+        chest.clearContent();
+        int dispatched = 0;
+        while (logic.hasJob() && dispatched < 32) {
+            var extension = (ExecutingCraftingJobExtension) ((CraftingCpuLogicAccessor) logic).ae2cpi$getJob();
+            var before = new java.util.HashMap<appeng.api.crafting.IPatternDetails, Long>();
+            extension.ae2cpi$tasks().forEach((pattern, progress) -> before.put(pattern,
+                ((ExecutingCraftingTaskExtension) progress).ae2cpi$getValue()));
+            int pushed = logic.executeCrafting(1, (CraftingService) grid.getCraftingService(), grid.getEnergyService(), helper.getLevel());
+            helper.check(pushed == 1, "conversion witness stalled after " + dispatched + " accepted pushes");
+            dispatched++;
+            var taskView = extension.ae2cpi$tasks();
+            for (var entry : before.entrySet()) {
+                var task = (ExecutingCraftingTaskExtension) taskView.get(entry.getKey());
+                long remaining = task == null ? 0 : task.ae2cpi$getValue();
+                if (remaining < entry.getValue()) for (var output : entry.getKey().getOutputs()) {
+                    helper.check(logic.insert(output.what(), output.amount(), Actionable.MODULATE) == output.amount(),
+                        "conversion output was not accepted by the CPU");
+                }
+            }
+            chest.clearContent();
+            if (logic.hasJob()) {
+                var saved = new CompoundTag();
+                logic.writeToNBT(saved, helper.getLevel().registryAccess());
+                helper.check(saved.getCompound("job").contains("ae2cpi$dispatchOrder"), "conversion witness was not saved");
+                logic.readFromNBT(saved, helper.getLevel().registryAccess());
+            }
+        }
+        helper.check(!logic.hasJob(), "conversion did not finish all its tasks");
+        helper.check(dispatched == 4, "conversion used an unexpected number of crafts");
+    }
+
     private static void build(PlotBuilder plot) {
         craftingCube(plot);
         plot.cable("0 0 -2");
@@ -171,10 +298,7 @@ public final class CraftingCpuRuntimeTests {
     }
 
     /**
-     * Builds a network with a negative-net recursive processing pattern "2 OAK_PLANKS -> OAK_PLANKS + DIRT" and a
-     * small, finite stock of the final output. Requesting 5 OAK_PLANKS needs 10 as input, so the plan both accumulates
-     * intermediate final output (2 recursive inputs extracted from the stock) and reports a missing amount of 8, which
-     * exercises the force-start path with a non-zero intermediate final output amount.
+     * A growing self-loop with no starting planks exercises force-start and the CPU's intermediate-output ledger.
      */
     private static void buildRecursive(PlotBuilder plot) {
         craftingCube(plot);
@@ -184,17 +308,15 @@ public final class CraftingCpuRuntimeTests {
         plot.block("1 0 -3", Blocks.CHEST);
         plot.cable("0 0 -4");
         plot.drive(new BlockPos(0, 0, -5)).addCreativeCell().add(Items.COBBLESTONE);
-        plot.drive(new BlockPos(1, 0, -5)).addItemCell64k().add(Items.OAK_PLANKS, 2);
+        plot.drive(new BlockPos(1, 0, -5)).addItemCell64k();
         plot.cable("[0,1] 1 -5");
         plot.creativeEnergyCell("0 -1 -5");
     }
 
     private static ItemStack recursivePattern() {
         return PatternDetailsHelper.encodeProcessingPattern(
-            List.of(new GenericStack(AEItemKey.of(Items.OAK_PLANKS), 2)),
-            List.of(
-                new GenericStack(AEItemKey.of(Items.OAK_PLANKS), 1),
-                new GenericStack(AEItemKey.of(Items.DIRT), 1)));
+            List.of(new GenericStack(AEItemKey.of(Items.OAK_PLANKS), 1)),
+            List.of(new GenericStack(AEItemKey.of(Items.OAK_PLANKS), 2)));
     }
 
     private static void buildPositiveNetCycle(PlotBuilder plot) {
@@ -368,11 +490,11 @@ public final class CraftingCpuRuntimeTests {
               .thenSucceed();
     }
 
-    private static void testRecursiveIntermediate(PlotTestHelper helper) {
+    private static void testRecursiveIntermediate(PlotTestHelper helper, boolean supplyBeforeSubmission) {
         var request = new PlanRequest(helper, AEItemKey.of(Items.OAK_PLANKS), 5);
         helper.startSequence()
               .thenWaitUntil(request::tick)
-              .thenExecute(() -> verifyRecursiveForce(helper, request.plan()))
+              .thenExecute(() -> verifyRecursiveForce(helper, request.plan(), supplyBeforeSubmission))
               .thenSucceed();
     }
 
@@ -399,7 +521,7 @@ public final class CraftingCpuRuntimeTests {
               .thenSucceed();
     }
 
-    private static void verifyRecursiveForce(PlotTestHelper helper, ICraftingPlan plan) {
+    private static void verifyRecursiveForce(PlotTestHelper helper, ICraftingPlan plan, boolean supplyBeforeSubmission) {
         var grid = helper.getGrid(GRID_POS);
         helper.check(plan instanceof CraftingPlan, "recursive plan is not a CraftingPlan");
         var craftingPlan = (CraftingPlan) plan;
@@ -413,6 +535,15 @@ public final class CraftingCpuRuntimeTests {
         var cluster = clusters.iterator().next();
         var logic = cluster.craftingLogic;
 
+        var key = plan.finalOutput().what();
+        long missingSeed = plan.missingItems().get(key);
+        helper.check(missingSeed == 1, "expected one missing plank to start the self-loop");
+        if (supplyBeforeSubmission) {
+            long stored = grid.getStorageService().getInventory().insert(key, missingSeed, Actionable.MODULATE,
+                new MachineSource(grid::getPivot));
+            helper.check(stored == missingSeed, "failed to stock the seed before force submission");
+        }
+
         var result = ((ForceCraftingCpuCluster) (Object) cluster).ae2cpi$submitJob(
             grid, plan, new MachineSource(grid::getPivot), null, true);
         helper.check(result.successful(), "force submit failed: " + result.errorCode());
@@ -420,13 +551,13 @@ public final class CraftingCpuRuntimeTests {
         var job = (ExecutingCraftingJobAccessor) ((CraftingCpuLogicAccessor) logic).ae2cpi$getJob();
         var extension = (ExecutingCraftingJobExtension) job;
         helper.check(extension.ae2cpi$getRemainingIntermediateFinalOutput()
-                == craftingPlan.intermediateFinalOutputAmount(),
+                == craftingPlan.intermediateFinalOutputAmount() - (supplyBeforeSubmission ? missingSeed : 0),
             "force job lost intermediate final output: job="
                 + extension.ae2cpi$getRemainingIntermediateFinalOutput()
                 + " plan=" + craftingPlan.intermediateFinalOutputAmount());
         helper.check(job.ae2cpi$getWaitingFor().extract(
-                AEItemKey.of(Items.OAK_PLANKS), Long.MAX_VALUE, Actionable.SIMULATE) > 0,
-            "recursive missing input was not moved into waitingFor");
+                key, Long.MAX_VALUE, Actionable.SIMULATE) == (supplyBeforeSubmission ? 0 : missingSeed),
+            "force submission recorded the wrong number of outstanding seeds");
         logic.setJobSuspended(true);
     }
 
@@ -499,6 +630,10 @@ public final class CraftingCpuRuntimeTests {
 
             logic.setJobSuspended(false);
             var service = (ForceCraftingService) grid.getCraftingService();
+            plan = new appeng.crafting.CraftingPlan(plan.finalOutput(), plan.bytes(), true, plan.multiplePaths(),
+                plan.usedItems(), plan.emittedItems(), plan.missingItems(), plan.patternTimes());
+            var normal = service.ae2cpi$submitJob(plan, null, cluster, true, source, false, false);
+            helper.check(!normal.successful(), "a normal submission accepted a missing-material simulation");
             helper.check(service.ae2cpi$canMergeJob(plan, source),
                 "service did not find the mergeable crafting CPU");
             var result = service.ae2cpi$submitJob(
@@ -644,7 +779,7 @@ public final class CraftingCpuRuntimeTests {
             } catch (ExecutionException e) {
                 throw new GameTestAssertException("crafting plan failed: " + e.getCause());
             }
-            if (plan.simulation()) {
+            if (plan.simulation() && plan.missingItems().isEmpty()) {
                 throw new GameTestAssertException("crafting plan unexpectedly contains missing items");
             }
         }

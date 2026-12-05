@@ -38,6 +38,19 @@ public record CraftingGraphDisplaySnapshot(AEKey rootWhat, long requestedAmount,
         return new Builder(graph);
     }
 
+    public static Builder fromTree(LocalDisplayFragment fragment) {
+        var graph = new CraftingGraph();
+        var root = new CraftingGraphNode(fragment.output(), null, List.of(), 1, false, true);
+        graph.putNode(new CraftingGraph.NodeKey(fragment.output(), null), root);
+        graph.setRootNode(root);
+        root.setDemandAmount(fragment.amount());
+        var builder = builder(graph);
+        builder.recordNode(root);
+        builder.recordLocalDisplay(root, fragment);
+        builder.setRequestedAmount(fragment.amount());
+        return builder;
+    }
+
     public record Node(AEKey what, @Nullable IPatternDetails pattern, long outputPerCraft,
                        long demandAmount, long craftTimes, boolean executed, List<Edge> inputs,
                        List<PatternContainerGroup> machines,
@@ -150,6 +163,10 @@ public record CraftingGraphDisplaySnapshot(AEKey rootWhat, long requestedAmount,
         void recordEdge(CraftingGraphEdge edge, long needed, long extracted) {
             long allocated = edge.cycleCut() ? 0 : consume(edge.producer(), edge.inputKey(), extracted);
             edgeResults.put(edge, EdgeResult.result(edge, needed, allocated, extracted - allocated, needed - extracted));
+        }
+
+        void recordRingInput(CraftingGraphEdge edge, long consumed, long seed, long fromStock) {
+            edgeResults.put(edge, EdgeResult.result(edge, consumed, Math.max(0, consumed - seed), fromStock, seed - fromStock));
         }
 
         void recordInternalEdge(CraftingGraphEdge edge, long consumed) {

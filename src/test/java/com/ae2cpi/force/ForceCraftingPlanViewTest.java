@@ -10,6 +10,8 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -35,6 +37,22 @@ final class ForceCraftingPlanViewTest {
         assertEquals(3, emitted.get(emittedKey));
         assertEquals(0, emitted.get(missingKey));
         assertNotSame(emitted, view.emittedItems());
+    }
+
+    @Test
+    void onlyExplicitForceCanSubmitAMissingMaterialSimulation() {
+        var missing = new KeyCounter();
+        var key = mock(AEKey.class);
+        var plan = mock(ICraftingPlan.class);
+        when(plan.missingItems()).thenReturn(missing);
+        when(plan.emittedItems()).thenReturn(new KeyCounter());
+        when(plan.simulation()).thenReturn(true);
+        assertFalse(ForceCraftingPlanView.canSubmit(plan, true));
+
+        missing.add(key, 1);
+        assertFalse(ForceCraftingPlanView.canSubmit(plan, false));
+        assertTrue(ForceCraftingPlanView.canSubmit(plan, true));
+        assertFalse(new ForceCraftingPlanView(plan, missing).simulation());
     }
 
     @Test

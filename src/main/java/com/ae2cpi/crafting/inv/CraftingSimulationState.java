@@ -26,6 +26,7 @@ import appeng.api.stacks.GenericStack;
 import appeng.api.stacks.KeyCounter;
 import com.ae2cpi.crafting.CraftingMetadataReplayContext;
 import com.ae2cpi.crafting.CraftingPlan;
+import com.ae2cpi.crafting.KeyAmounts;
 import com.ae2cpi.crafting.ImprovedCraftingCalculation;
 import com.google.common.collect.Iterables;
 import com.google.common.math.LongMath;
@@ -42,6 +43,7 @@ public abstract class CraftingSimulationState implements ICraftingSimulationStat
      * Partial cache of the parent's items, never modified.
      */
     private final KeyCounter unmodifiedCache;
+    private java.util.List<AEKey> readGroups;
     /**
      * Partial cache of the parent's items, but modifiable. The different between this cache and the unmodified cache is
      * the items that were injected/extracted.
@@ -102,7 +104,7 @@ public abstract class CraftingSimulationState implements ICraftingSimulationStat
     public static CraftingPlan buildCraftingPlan(CraftingSimulationState state,
                                                  ImprovedCraftingCalculation calculation, long calculatedAmount,
                                                  @Nullable CraftingMetadataReplayContext replayContext) {
-        return new CraftingPlan(
+        var plan = new CraftingPlan(
             new GenericStack(calculation.getOutput(), calculatedAmount),
             (long) Math.ceil(state.bytes),
             calculation.isSimulation(),
@@ -115,19 +117,15 @@ public abstract class CraftingSimulationState implements ICraftingSimulationStat
             calculation.getTree(),
             calculation.getTemporaryProviders(),
             replayContext,
-            calculation.getAttemptMetrics());
+            calculation.getAttemptMetrics(), calculation.circulatesFinalOutput());
+        plan.captureReserveTargets(calculation);
+        return plan;
     }
 
     private static KeyCounter copy(KeyCounter source) {
         var result = new KeyCounter();
         result.addAll(source);
         return result;
-    }
-
-    private static void restore(KeyCounter target, KeyCounter snapshot) {
-        target.clear();
-        target.removeEmptySubmaps();
-        target.addAll(snapshot);
     }
 
     protected abstract long simulateExtractParent(AEKey what);
@@ -141,7 +139,7 @@ public abstract class CraftingSimulationState implements ICraftingSimulationStat
     private void cachePseudo(AEKey what) {
         if (this.loadedPseudoKeys.add(what)) {
             long amount = simulateExtractPseudoParent(what);
-            this.pseudoItems.add(what, amount);
+            KeyAmounts.addTo(pseudoItems, what, amount);
             this.unmodifiedPseudoItems.add(what, amount);
         }
     }
@@ -151,6 +149,7 @@ public abstract class CraftingSimulationState implements ICraftingSimulationStat
             return;
         }
 
+        if (readGroups != null) readGroups.add(what);
         for (var keyToCache : findFuzzyParent(what)) {
             var extracted = simulateExtractParent(keyToCache);
             modifiableCache.add(keyToCache, extracted);
@@ -163,7 +162,7 @@ public abstract class CraftingSimulationState implements ICraftingSimulationStat
         cacheFuzzy(what);
 
         if (mode == Actionable.MODULATE) {
-            modifiableCache.add(what, amount);
+            KeyAmounts.addTo(modifiableCache, what, amount);
         }
     }
 
@@ -216,19 +215,19 @@ public abstract class CraftingSimulationState implements ICraftingSimulationStat
 
     @Override
     public void emitItems(AEKey what, long amount) {
-        this.emittedItems.add(what, amount);
+        KeyAmounts.addTo(emittedItems, what, amount);
     }
 
     public void insertPseudo(AEKey what, long amount, Actionable mode) {
         cachePseudo(what);
         if (mode == Actionable.MODULATE) {
-            this.pseudoItems.add(what, amount);
+            KeyAmounts.addTo(pseudoItems, what, amount);
         }
     }
 
     public void insertBoundary(AEKey what, long amount) {
         if (amount > 0) {
-            this.boundaryItems.add(what, amount);
+            KeyAmounts.addTo(boundaryItems, what, amount);
         }
     }
 
@@ -261,7 +260,7 @@ public abstract class CraftingSimulationState implements ICraftingSimulationStat
 
     @Override
     public void addCrafting(IPatternDetails details, long crafts) {
-        this.crafts.addTo(details, crafts);
+        KeyAmounts.addExact(this.crafts, details, crafts);
     }
 
     public long getOriginalAmount(AEKey what) {
@@ -303,17 +302,44 @@ public abstract class CraftingSimulationState implements ICraftingSimulationStat
                 for (int i = 0, size = outputs.size(); i < size; i++) {
                     var output = outputs.get(i);
                     if (what.matches(output)) {
-                        amount = LongMath.saturatedAdd(amount,
-                            LongMath.saturatedMultiply(output.amount(), entry.getLongValue()));
+                        amount = KeyAmounts.add(what, amount,
+                            KeyAmounts.multiply(what, output.amount(), entry.getLongValue()));
                     }
                 }
             } else {
                 for (var output : outputs) {
                     if (what.matches(output)) {
-                        amount = LongMath.saturatedAdd(amount,
-                            LongMath.saturatedMultiply(output.amount(), entry.getLongValue()));
+                        amount = KeyAmounts.add(what, amount,
+                            KeyAmounts.multiply(what, output.amount(), entry.getLongValue()));
                     }
                 }
+            }
+        }
+        return amount;
+    }
+
+    public long getNetCraftedAmount(AEKey what) {
+        long amount = 0;
+        for (Object2LongMap.Entry<IPatternDetails> entry : this.crafts.object2LongEntrySet()) {
+            var pattern = entry.getKey();
+            long net = 0;
+            for (var output : pattern.getOutputs()) {
+                if (what.matches(output)) {
+                    net = KeyAmounts.add(what, net, output.amount());
+                }
+            }
+            if (net <= 0) {
+                continue;
+            }
+            for (var input : pattern.getInputs()) {
+                var possibleInputs = input.getPossibleInputs();
+                if (possibleInputs.length > 0 && what.matches(possibleInputs[0])) {
+                    net = KeyAmounts.subtract(what, net,
+                        KeyAmounts.multiply(what, possibleInputs[0].amount(), input.getMultiplier()));
+                }
+            }
+            if (net > 0) {
+                amount = KeyAmounts.add(what, amount, KeyAmounts.multiply(what, net, entry.getLongValue()));
             }
         }
         return amount;
@@ -323,6 +349,33 @@ public abstract class CraftingSimulationState implements ICraftingSimulationStat
         cacheFuzzy(stack);
         unmodifiedCache.set(stack, 0);
         modifiableCache.set(stack, 0);
+    }
+
+    public void recordInventoryReads() {
+        readGroups = new java.util.ArrayList<>();
+    }
+
+    public InventorySnapshot inventoryReads() {
+        return new InventorySnapshot(copy(unmodifiedCache), java.util.List.copyOf(readGroups),
+            copy(unmodifiedPseudoItems), java.util.List.copyOf(loadedPseudoKeys));
+    }
+
+    public record InventorySnapshot(KeyCounter amounts, java.util.List<AEKey> groups,
+                                    KeyCounter pseudoAmounts, java.util.List<AEKey> pseudoKeys) {
+        public boolean matches(CraftingSimulationState inventory) {
+            for (var entry : amounts) {
+                if (inventory.getAvailableAmount(entry.getKey()) != entry.getLongValue()) return false;
+            }
+            for (var group : groups) {
+                for (var key : inventory.findFuzzyTemplates(group)) {
+                    if (inventory.getAvailableAmount(key) != amounts.get(key)) return false;
+                }
+            }
+            for (var key : pseudoKeys) {
+                if (inventory.extractPseudo(key, Long.MAX_VALUE, Actionable.SIMULATE) != pseudoAmounts.get(key)) return false;
+            }
+            return true;
+        }
     }
 
     public void applyDiff(CraftingSimulationState parent) {
@@ -350,39 +403,29 @@ public abstract class CraftingSimulationState implements ICraftingSimulationStat
         return new CraftingSimulationDiff(requiredExtract, inventoryDelta, emittedItems, pseudoDelta, crafts, bytes);
     }
 
-    StateSnapshot snapshot() {
-        return new StateSnapshot(
-            copy(unmodifiedCache),
-            copy(modifiableCache),
-            new ReferenceOpenHashSet<>(loadedFuzzyGroups),
-            copy(emittedItems),
-            copy(pseudoItems),
-            copy(unmodifiedPseudoItems),
-            new ReferenceOpenHashSet<>(loadedPseudoKeys),
-            copy(boundaryItems),
-            copy(requiredExtract),
-            new Object2LongOpenHashMap<>(crafts),
-            bytes);
-    }
-
-    void restore(StateSnapshot snapshot) {
-        restore(unmodifiedCache, snapshot.unmodifiedCache());
-        restore(modifiableCache, snapshot.modifiableCache());
-        loadedFuzzyGroups.clear();
-        loadedFuzzyGroups.addAll(snapshot.loadedFuzzyGroups());
-        restore(emittedItems, snapshot.emittedItems());
-        restore(pseudoItems, snapshot.pseudoItems());
-        restore(unmodifiedPseudoItems, snapshot.unmodifiedPseudoItems());
-        loadedPseudoKeys.clear();
-        loadedPseudoKeys.addAll(snapshot.loadedPseudoKeys());
-        restore(boundaryItems, snapshot.boundaryItems());
-        restore(requiredExtract, snapshot.requiredExtract());
-        crafts.clear();
-        crafts.putAll(snapshot.crafts());
-        bytes = snapshot.bytes();
-    }
-
     void applyDiff(CraftingSimulationDiff diff) {
+        // Preflight only the entries that can overflow. Replaying a small branch must not copy unrelated inventory.
+        for (var entry : diff.inventoryDelta) {
+            if (entry.getLongValue() > 0) {
+                var key = entry.getKey();
+                cacheFuzzy(key);
+                KeyAmounts.add(key, modifiableCache.get(key), entry.getLongValue());
+            }
+        }
+        for (var entry : diff.pseudoItems) {
+            if (entry.getLongValue() > 0) {
+                var key = entry.getKey();
+                cachePseudo(key);
+                KeyAmounts.add(key, pseudoItems.get(key), entry.getLongValue());
+            }
+        }
+        for (var entry : diff.emittedItems) {
+            KeyAmounts.add(entry.getKey(), emittedItems.get(entry.getKey()), entry.getLongValue());
+        }
+        for (var entry : diff.crafts.object2LongEntrySet()) {
+            Math.addExact(crafts.getLong(entry.getKey()), entry.getLongValue());
+        }
+
         // It's important to apply this here to ensure that the extract below doesn't make us count some stacks twice.
         for (var entry : diff.requiredExtract) {
             var key = entry.getKey();
@@ -448,13 +491,5 @@ public abstract class CraftingSimulationState implements ICraftingSimulationStat
 
     public KeyCounter getModifiableCache() {
         return modifiableCache;
-    }
-
-    record StateSnapshot(KeyCounter unmodifiedCache, KeyCounter modifiableCache,
-                         ReferenceOpenHashSet<Object> loadedFuzzyGroups, KeyCounter emittedItems,
-                         KeyCounter pseudoItems, KeyCounter unmodifiedPseudoItems,
-                         ReferenceOpenHashSet<AEKey> loadedPseudoKeys, KeyCounter boundaryItems,
-                         KeyCounter requiredExtract,
-                         Object2LongOpenHashMap<IPatternDetails> crafts, double bytes) {
     }
 }

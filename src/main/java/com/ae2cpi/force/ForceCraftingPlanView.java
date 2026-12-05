@@ -20,6 +20,10 @@ public record ForceCraftingPlanView(ICraftingPlan delegate, KeyCounter waitingFo
         waitingFor = copy;
     }
 
+    public static boolean canSubmit(ICraftingPlan plan, boolean forceStart) {
+        return plan.missingItems().isEmpty() ? !plan.simulation() : forceStart;
+    }
+
     @Override
     public GenericStack finalOutput() {
         return delegate.finalOutput();
@@ -32,7 +36,7 @@ public record ForceCraftingPlanView(ICraftingPlan delegate, KeyCounter waitingFo
 
     @Override
     public boolean simulation() {
-        return delegate.simulation();
+        return false; // The CPU receives this view only after the force submission has prepared its inputs.
     }
 
     @Override

@@ -5,11 +5,14 @@ import appeng.api.storage.AEKeyFilter;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
 import com.ae2cpi.crafting.ImprovedCraftingCalculation;
-import com.google.common.math.LongMath;
+import com.ae2cpi.crafting.KeyAmounts;
 import it.unimi.dsi.fastutil.objects.Object2LongLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 
 import java.util.List;
+import java.util.Map;
+import it.unimi.dsi.fastutil.objects.Object2DoubleOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import java.util.Set;
 
 public class GraphBuilder {
@@ -32,7 +35,7 @@ public class GraphBuilder {
                 throw invalidPattern("empty pattern output");
             }
             if (output.what().equals(what)) {
-                requestedOutputAmount = LongMath.saturatedAdd(requestedOutputAmount, output.amount());
+                requestedOutputAmount = KeyAmounts.add(what, requestedOutputAmount, output.amount());
             }
         }
         if (requestedOutputAmount <= 0) {
@@ -41,13 +44,70 @@ public class GraphBuilder {
         return requestedOutputAmount;
     }
 
-    private static boolean isNativePattern(IPatternDetails pattern, boolean pseudo) {
+    /**
+     * For each key reachable from the output, the pattern needing the least of the scarce keys per item it makes. On a
+     * tie, the one of highest priority. Patterns with dynamic inputs are validated by a fresh legacy attempt.
+     */
+    public Map<AEKey, IPatternDetails> choosePatterns(AEKey output, Object2DoubleOpenHashMap<AEKey> scarcity)
+        throws InterruptedException {
+        var chosen = new Object2ObjectOpenHashMap<AEKey, IPatternDetails>();
+        price(output, scarcity, new Object2DoubleOpenHashMap<>(), chosen);
+        return chosen;
+    }
+
+    private double price(AEKey what, Object2DoubleOpenHashMap<AEKey> scarcity, Object2DoubleOpenHashMap<AEKey> prices,
+                         Map<AEKey, IPatternDetails> chosen) throws InterruptedException {
+        if (prices.containsKey(what)) {
+            return prices.getDouble(what);
+        }
+        double own = scarcity.getDouble(what);
+        if (calc.canEmitFor(what)) {
+            prices.put(what, 0);
+            return 0;
+        }
+        var patterns = calc.getCraftingFor(what);
+        // A cycle back to the key is priced as free, so cycles alone never change the choice
+        prices.put(what, 0);
+        calc.handlePausing();
+        var primary = patterns.isEmpty() ? null : patterns.getFirst();
+        IPatternDetails bestPattern = primary;
+        double best = Double.POSITIVE_INFINITY;
+        for (int patternIndex = 0, patternCount = patterns.size(); patternIndex < patternCount; patternIndex++) {
+            var pattern = patterns.get(patternIndex);
+            long made = getRequestedOutputAmount(what, pattern);
+            if (made <= 0) continue;
+            double cost = 0;
+            for (var input : pattern.getInputs()) {
+                var possible = input.getPossibleInputs();
+                if (possible.length == 0 || input.getMultiplier() <= 0) continue;
+                double amount = (double) possible[0].amount() * input.getMultiplier();
+                cost += amount * price(possible[0].what(), scarcity, prices, chosen);
+            }
+            cost /= made;
+            if (cost < best) {
+                best = cost;
+                bestPattern = pattern;
+            }
+        }
+        if (bestPattern != primary) {
+            chosen.put(what, bestPattern);
+        }
+        double result = best == Double.POSITIVE_INFINITY ? own : own + best;
+        prices.put(what, result);
+        return result;
+    }
+
+    private boolean isNativePattern(IPatternDetails pattern, boolean pseudo) {
         if (pseudo) return true;
+        if (pattern instanceof appeng.crafting.pattern.AECraftingPattern assembler
+            && (assembler.canSubstitute() || assembler.canSubstituteFluids())) return false;
+        if (!calc.hasFixedAssemblerResult(pattern)) return false;
         if (pattern.getOutputs().size() != 1) return false;
         for (var input : pattern.getInputs()) {
             var possible = input.getPossibleInputs();
             if (possible.length != 1 || possible[0].amount() <= 0 || input.getMultiplier() <= 0
-                || input.getRemainingKey(possible[0].what()) != null) {
+                || (!(pattern instanceof appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern)
+                    && input.getRemainingKey(possible[0].what()) != null)) {
                 return false;
             }
         }
@@ -123,8 +183,15 @@ public class GraphBuilder {
             }
             return null;
         }
-        boolean localUnit = patterns.size() != 1;
-        String localReason = localUnit ? "multiple-pattern-candidates" : null;
+        boolean localUnit = false;
+        if (patterns.size() > 1) {
+            graph.markAlternatives();
+            // Recursive producers with different fuels can each cover a share of the request.
+            localUnit = patterns.stream().flatMap(p -> java.util.Arrays.stream(p.getInputs()))
+                .flatMap(input -> java.util.Arrays.stream(input.getPossibleInputs()))
+                .anyMatch(stack -> stack.what().equals(what));
+        }
+        String localReason = localUnit ? "recursive-alternatives" : null;
 
         var primaryPattern = patterns.getFirst();
         var nodeKey = new CraftingGraph.NodeKey(what, primaryPattern);
@@ -163,27 +230,12 @@ public class GraphBuilder {
         calc.handlePausing();
 
         var graphInputs = new Object2LongLinkedOpenHashMap<AEKey>();
-        var patternsToScan = localUnit ? patterns : List.of(primaryPattern);
-        for (var pattern : patternsToScan) {
-            var patternInputs = new Object2LongLinkedOpenHashMap<AEKey>();
-            for (var inputEntry : pattern.getInputs()) {
-                var possibleInputs = inputEntry.getPossibleInputs();
-                if (possibleInputs.length == 0 || inputEntry.getMultiplier() <= 0) continue;
-                int possibleInputIndex = 0;
-                while (possibleInputIndex < possibleInputs.length) {
-                    var possible = possibleInputs[possibleInputIndex++];
-                    if (possible.amount() > 0 && (!possible.what().equals(what) || !localUnit)) {
-                        long amount = LongMath.saturatedMultiply(possible.amount(), inputEntry.getMultiplier());
-                        patternInputs.put(possible.what(),
-                            LongMath.saturatedAdd(patternInputs.getLong(possible.what()), amount));
-                    }
-                }
-            }
-            // A local unit is previewed with one selected pattern. Keep the largest per-key demand
-            // across candidates, while still summing repeated slots within the same candidate.
-            for (var input : patternInputs.object2LongEntrySet()) {
-                graphInputs.put(input.getKey(), Math.max(graphInputs.getLong(input.getKey()), input.getLongValue()));
-            }
+        for (var input : primaryPattern.getInputs()) {
+            // Native patterns have exactly one positive template per slot.
+            var stack = input.getPossibleInputs()[0];
+            var key = stack.what();
+            long amount = KeyAmounts.multiply(key, stack.amount(), input.getMultiplier());
+            KeyAmounts.addTo(graphInputs, key, amount);
         }
         for (var graphInput : graphInputs.object2LongEntrySet()) {
             var inputKey = graphInput.getKey();

@@ -21,6 +21,9 @@ The improved planner comes from [Applied-Energistics-2-Supergiant](https://githu
 
 * Improved crafting planner based on the upstream graph/SCC calculation branch.
 * Support for positive-net recursive processing patterns(A -> B,B -> 2A).
+* CPU replay and plan repair for competing finite stock conversions, with a compressed execution order when needed.
+* Batch planning for partially returned catalysts, growing catalysts, reusable containers, and assembler tool lifetimes.
+* Complete-grid assembler validation, including substitutions, crafting hooks, and actual stacked remainders.
 * Force-start incomplete crafting plans from the crafting confirmation screen.
 * Pseudo Crafting Card upgrade for Pattern Providers.
 * Temporary pseudo crafting from the Crafting Terminal.
@@ -31,5 +34,5 @@ The improved planner comes from [Applied-Energistics-2-Supergiant](https://githu
 
 * Minecraft 1.21.1
 * NeoForge 21.1.244
-* Applied Energistics 2 19.2.17
+* Applied Energistics 2 19.2.17 or later in the 19.x series (built against 19.2.20)
 * Java 21

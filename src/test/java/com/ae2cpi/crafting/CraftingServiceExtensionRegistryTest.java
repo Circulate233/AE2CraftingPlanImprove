@@ -71,6 +71,19 @@ final class CraftingServiceExtensionRegistryTest {
     }
 
     @Test
+    void runningCalculationCannotBorrowOrPopulateTheNewPatternGeneration() {
+        var state = new CraftingServiceExtensionRegistry.State(1, 16);
+        var oldMemo = state.prepareForPlanning(1, 0, 16);
+        var output = key();
+        var oldLease = state.takeCachedGraph(output, oldMemo);
+        var current = state.prepareForPlanning(2, 0, 16);
+        oldMemo.put(output, "old plan");
+        assertNull(current.getIfPresent(output));
+        assertNull(state.takeCachedGraph(output, oldMemo));
+        assertFalse(state.putCachedGraph(output, oldLease, new CraftingGraph()));
+    }
+
+    @Test
     void peekCachedGraphSeesOnlyReturnedGraphs() {
         var state = new CraftingServiceExtensionRegistry.State(1, 16);
         state.prepareForPlanning(1, 0, 16);
@@ -97,7 +110,7 @@ final class CraftingServiceExtensionRegistryTest {
         cached.add(wanted, 10);
         cached.add(unrelated, 20);
 
-        var subset = new NetworkCraftingSimulationState(cached, List.of(wanted));
+        var subset = new NetworkCraftingSimulationState(cached, List.of(wanted, wanted));
         assertEquals(10, subset.extract(wanted, 10, Actionable.SIMULATE),
             "requested key must be available in the subset snapshot");
         assertEquals(0, subset.extract(unrelated, 20, Actionable.SIMULATE),
@@ -132,13 +145,13 @@ final class CraftingServiceExtensionRegistryTest {
     }
 
     @Test
-    void selectorCopiesOnlyCachedGraphFuzzyGroups() {
+    void selectorCopiesOnlyCachedGraphMaterials() {
         var output = key();
         var wanted = key();
         var unrelated = otherKey();
         var state = new CraftingServiceExtensionRegistry.State(1, 16);
         var grid = gridWithState(state);
-        state.prepareForPlanning(1, 0, 16);
+        state.prepareForPlanning(0, CraftingCompatibilityRegistry.revision(), 16);
         var graph = new CraftingGraph();
         var root = new CraftingGraphNode(output, null, List.of(), 1);
         var wantedNode = new CraftingGraphNode(wanted, null, List.of(), 1);

@@ -65,16 +65,20 @@ public class NetworkCraftingSimulationState extends CraftingSimulationState {
         return result;
     }
 
-    private static KeyCounter subsetSnapshot(KeyCounter cachedInventory, Collection<AEKey> wantedKeys) {
+    public static KeyCounter subsetSnapshot(KeyCounter cachedInventory, Collection<AEKey> wantedKeys) {
         var result = new KeyCounter();
         for (var key : wantedKeys) {
             for (var variant : cachedInventory.findFuzzy(key, FuzzyMode.IGNORE_ALL)) {
                 if (variant.getLongValue() > 0) {
-                    result.add(variant.getKey(), variant.getLongValue());
+                    result.set(variant.getKey(), variant.getLongValue());
                 }
             }
         }
         return result;
+    }
+
+    public NetworkCraftingSimulationState freshView() {
+        return borrowFrozenInventory(list);
     }
 
     public int getSnapshotEntryCount() {

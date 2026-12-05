@@ -44,12 +44,13 @@ public abstract class CraftConfirmScreenMixin {
     private void ae2cpi$updateForceStartButton(CallbackInfo callback) {
         var menu = ((CraftConfirmScreen) (Object) this).getMenu();
         var plan = menu.getPlan();
-        if (plan == null || plan.isSimulation()) {
+        if (plan == null) {
             return;
         }
 
         var forceMenu = (ForceCraftConfirmMenu) menu;
         var hasMissing = ((ForceCraftingPlanSummary) plan).ae2cpi$hasMissingEntries();
+        if (plan.isSimulation() && !hasMissing) return;
         var shiftDown = Screen.hasShiftDown();
         var skipMerge = Screen.hasControlDown();
         var mergeAvailable = forceMenu.ae2cpi$canMerge();

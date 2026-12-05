@@ -44,6 +44,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import java.util.RandomAccess;
 import java.util.Set;
 
@@ -66,7 +68,13 @@ public class CraftingTreeProcess {
         new Object2LongLinkedOpenHashMap<>();
     boolean possible = true;
     private @Nullable MachineInfo machineInfo;
+    private final CraftingAssemblerSimulation assemblerSimulation;
     private boolean containerItems;
+    private @Nullable Map<AEKey, Catalyst> reusableCatalysts;
+    private @Nullable KeyCounter preciseContainers;
+    private final CraftingTreeNode[] slotNodes;
+    private long activeRequestTimes;
+    private long assemblerOutput;
     private Preview reusablePreview;
     private long treeRequestTimes;
     /**
@@ -82,14 +90,24 @@ public class CraftingTreeProcess {
         this.details = details;
         this.job = job;
         this.inputs = details.getInputs();
+        this.slotNodes = new CraftingTreeNode[this.inputs.length];
         this.outputs = details.getOutputs();
-        updateLimitQty();
+        var unwrapped = PseudoPatternDetails.unwrap(details);
+        this.assemblerSimulation = !job.isPseudo(details)
+            && unwrapped instanceof appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern assembler
+            ? job.assemblerSimulation(assembler) : null;
+        if (assemblerSimulation == null) updateLimitQty();
 
         for (int x = 0; x < this.inputs.length; ++x) {
             var input = this.inputs[x];
             var firstInput = input.getPossibleInputs()[0];
-            this.nodes.put(new CraftingTreeNode(job, firstInput.what(), firstInput.amount(), this, x),
-                input.getMultiplier());
+            var catalyst = reusableCatalysts == null ? null : reusableCatalysts.get(firstInput.what());
+            // Precise catalysts are acquired in individual items, including an incomplete encoded input unit.
+            var node = new CraftingTreeNode(job, firstInput.what(), catalyst == null ? firstInput.amount() : 1,
+                this, catalyst == null ? x : -1);
+            node.setRemainderRequestContext(this, x, false);
+            this.slotNodes[x] = node;
+            this.nodes.put(node, catalyst == null ? input.getMultiplier() : catalyst.consumed());
         }
     }
 
@@ -153,42 +171,112 @@ public class CraftingTreeProcess {
      * we simulate this pattern one by one. Also check for container items.
      */
     private void updateLimitQty() {
-        for (IPatternDetails.IInput input : this.inputs) {
-            var primaryInput = input.getPossibleInputs()[0];
-            boolean isAnInput = false;
+        for (var input : inputs) {
+            var possible = input.getPossibleInputs();
+            for (var stack : possible) {
+                var key = stack.what();
+                var remainder = input.getRemainingKey(key);
+                long output = getOutputCount(key);
+                if (remainder == null && output == 0) continue;
 
-            if (this.outputs instanceof RandomAccess) {
-                for (int i = 0, size = this.outputs.size(); i < size; i++) {
-                    if (this.outputs.get(i).what().matches(primaryInput)) {
-                        isAnInput = true;
-                        break;
-                    }
+                // A precise returned input needs an initial seed plus only the net loss of later crafts.
+                long perCraft = KeyAmounts.multiply(key, input.getMultiplier(), stack.amount());
+                long returned = KeyAmounts.add(key, output, remainder == null ? 0 : input.getMultiplier());
+                if (possible.length == 1 && (!key.equals(parent.getWhat()) || returned > perCraft)
+                    && (!key.equals(job.getOutput()) || returned > perCraft)
+                    && (remainder == null || key.equals(remainder))
+                    && getInputCount(key) == perCraft && !job.isPseudo(details)
+                    && !(details instanceof appeng.crafting.pattern.AECraftingPattern assembler
+                        && (assembler.canSubstitute() || assembler.canSubstituteFluids()))) {
+                    if (reusableCatalysts == null) reusableCatalysts = new LinkedHashMap<>();
+                    reusableCatalysts.put(key, new Catalyst(key, perCraft, returned));
+                } else if (possible.length == 1 && output == 0 && remainder != null
+                    && !key.equals(remainder) && !job.isPseudo(details)) {
+                    if (preciseContainers == null) preciseContainers = new KeyCounter();
+                    KeyAmounts.addTo(preciseContainers, remainder, input.getMultiplier());
+                    containerItems = true;
+                } else {
+                    limitQty = true;
+                    containerItems |= remainder != null;
                 }
-            } else {
-                for (var output : this.outputs) {
-                    if (output.what().matches(primaryInput)) {
-                        isAnInput = true;
-                        break;
-                    }
-                }
-            }
-
-            if (isAnInput) {
-                this.limitQty = true;
-            }
-
-            if (input.getRemainingKey(primaryInput.what()) != null) {
-                this.limitQty = this.containerItems = true;
             }
         }
+    }
+
+    private boolean reusesCatalyst(AEKey key) {
+        return reusableCatalysts != null && reusableCatalysts.containsKey(key);
+    }
+
+    private record Catalyst(AEKey key, long consumed, long returned) {
+        long required(long times) {
+            if (times <= 0) return 0;
+            return KeyAmounts.add(key, consumed,
+                KeyAmounts.multiply(key, Math.max(0, consumed - returned), times - 1));
+        }
+
+        long craftable(long available) {
+            if (available < consumed) return 0;
+            long loss = consumed - returned;
+            return loss <= 0 ? Long.MAX_VALUE : 1 + (available - consumed) / loss;
+        }
+
+        long left(long times) {
+            return KeyAmounts.add(key, required(times), KeyAmounts.multiply(key, returned - consumed, times));
+        }
+    }
+
+    private @Nullable KeyCounter creditContainers(CraftingSimulationState inv, long times) {
+        if (preciseContainers == null || times <= 1) return null;
+        var credited = new KeyCounter();
+        for (var entry : preciseContainers) {
+            long amount = KeyAmounts.multiply(entry.getKey(), entry.getLongValue(), times - 1);
+            inv.insert(entry.getKey(), amount, Actionable.MODULATE);
+            credited.set(entry.getKey(), amount);
+        }
+        return credited;
+    }
+
+    private long batchCraftableTimes(CraftingSimulationState inv, long maxTimes) throws InterruptedException {
+        var marker = job.createCalculationMarker();
+        long times = maxTimes;
+        for (int attempt = 0; attempt <= 8; attempt++) {
+            job.restoreCalculationMarker(marker);
+            if (attempt == 8) times = 1;
+            var shared = new ChildCraftingSimulationState(inv);
+            creditContainers(shared, times);
+            long craftable = times;
+            for (var entry : nodes.object2LongEntrySet()) {
+                var node = entry.getKey();
+                var catalyst = reusableCatalysts == null ? null : reusableCatalysts.get(node.getWhat());
+                long needed = catalyst == null
+                    ? KeyAmounts.multiply(node.getWhat(), entry.getLongValue(), craftable) : catalyst.required(craftable);
+                long available = node.extractAvailableForCrafting(shared, needed);
+                craftable = Math.min(craftable, catalyst == null ? available / entry.getLongValue()
+                    : catalyst.craftable(available));
+                if (craftable == 0) return 0;
+            }
+            if (craftable == times) return times;
+            times = craftable;
+        }
+        return 0;
     }
 
     boolean limitsQuantity() {
         return this.limitQty;
     }
 
+    boolean batchesAssemblerStates() {
+        return assemblerSimulation != null;
+    }
+
+    long producedForRequest(long times) {
+        return assemblerSimulation == null
+            ? KeyAmounts.multiply(parent.getWhat(), getEffectiveOutputCount(parent.getWhat()), times)
+            : Math.max(0, assemblerOutput);
+    }
+
     boolean canReusePreview() {
-        return !this.job.isLocalUnitMode() && !this.limitQty && !this.containerItems;
+        return assemblerSimulation == null && !this.job.isLocalUnitMode() && !this.limitQty && !this.containerItems && reusableCatalysts == null;
     }
 
     long getMaximumCraftableTimes(CraftingSimulationState inv, long maxTimes)
@@ -204,17 +292,32 @@ public class CraftingTreeProcess {
         var realSeededRecursiveKeysMarker = this.job.getRealSeededRecursiveKeysMarker();
         var recursiveDisplayRequestsMarker = this.job.getRecursiveDisplayRequestsMarker();
         var sharedInputs = new ChildCraftingSimulationState(inv);
+        long previousRequestTimes = activeRequestTimes;
+        activeRequestTimes = maxTimes;
         this.job.pushProcess(this);
         try {
             this.reusablePreview = null;
+            if (assemblerSimulation != null) {
+                var marker = job.createCalculationMarker();
+                job.pushMissingSuppression();
+                try {
+                    return requestAssembler(sharedInputs, maxTimes, true);
+                } catch (CraftBranchFailure failure) {
+                    return 0;
+                } finally {
+                    job.popMissingSuppression();
+                    job.restoreCalculationMarker(marker);
+                }
+            }
+            if (reusableCatalysts != null || preciseContainers != null) return batchCraftableTimes(inv, maxTimes);
             long craftableTimes = maxTimes;
             if (canReusePreview() && this.nodes.size() == 1) {
                 var entry = this.nodes.object2LongEntrySet().getFirst();
                 long requiredPerPattern = entry.getLongValue();
                 long availableInputs = entry.getKey().extractAvailableForCrafting(sharedInputs,
-                    LongMath.saturatedMultiply(requiredPerPattern, craftableTimes));
+                    KeyAmounts.multiply(entry.getKey().getWhat(), requiredPerPattern, craftableTimes));
                 craftableTimes = availableInputs / requiredPerPattern;
-                if (craftableTimes > 0) {
+                if (craftableTimes > 0 && availableInputs % requiredPerPattern == 0) {
                     cacheReusablePreview(inv, sharedInputs, craftableTimes, intermediateFinalOutputMarker,
                         recursiveMissingSeedsMarker, realSeededRecursiveRequestsMarker, realRecursiveSeedsMarker,
                         realSeededRecursiveKeysMarker, recursiveDisplayRequestsMarker);
@@ -222,22 +325,24 @@ public class CraftingTreeProcess {
                 return craftableTimes;
             }
 
-            for (Object2LongMap.Entry<CraftingTreeNode> entry : this.nodes.object2LongEntrySet()) {
-                long requiredPerPattern = entry.getLongValue();
-                long availableInputs = entry.getKey().extractAvailableForCrafting(sharedInputs,
-                    LongMath.saturatedMultiply(requiredPerPattern, craftableTimes));
-                craftableTimes = Math.min(craftableTimes, availableInputs / requiredPerPattern);
+            for (var entry : this.nodes.object2LongEntrySet()) {
+                long multiplier = entry.getLongValue();
+                var node = entry.getKey();
+                long needed = KeyAmounts.multiply(node.getWhat(), multiplier, craftableTimes);
+                long units = node.extractAvailableForCrafting(sharedInputs, needed);
+                craftableTimes = Math.min(craftableTimes, units / multiplier);
                 if (craftableTimes == 0) {
                     return 0;
                 }
             }
-            if (canReusePreview() && craftableTimes > 0) {
+            if (canReusePreview() && craftableTimes == maxTimes && craftableTimes > 0) {
                 cacheReusablePreview(inv, sharedInputs, craftableTimes, intermediateFinalOutputMarker,
                     recursiveMissingSeedsMarker, realSeededRecursiveRequestsMarker, realRecursiveSeedsMarker,
                     realSeededRecursiveKeysMarker, recursiveDisplayRequestsMarker);
             }
             return craftableTimes;
         } finally {
+            activeRequestTimes = previousRequestTimes;
             this.job.popProcess();
             this.job.restoreIntermediateFinalOutputMarker(intermediateFinalOutputMarker);
             this.job.restoreRecursiveMissingSeedsMarker(recursiveMissingSeedsMarker);
@@ -283,7 +388,7 @@ public class CraftingTreeProcess {
         if (this.outputs instanceof RandomAccess) {
             for (int i = 0, size = this.outputs.size(); i < size; i++) {
                 var out = this.outputs.get(i);
-                long outputAmount = LongMath.saturatedMultiply(out.amount(), times);
+                long outputAmount = KeyAmounts.multiply(out.what(), out.amount(), times);
                 if (isFinalOutputPseudoPattern()) {
                     preview.state().insertPseudo(out.what(), outputAmount, Actionable.MODULATE);
                 } else {
@@ -292,7 +397,7 @@ public class CraftingTreeProcess {
             }
         } else {
             for (var out : this.outputs) {
-                long outputAmount = LongMath.saturatedMultiply(out.amount(), times);
+                long outputAmount = KeyAmounts.multiply(out.what(), out.amount(), times);
                 if (isFinalOutputPseudoPattern()) {
                     preview.state().insertPseudo(out.what(), outputAmount, Actionable.MODULATE);
                 } else {
@@ -304,9 +409,7 @@ public class CraftingTreeProcess {
         preview.state().addCrafting(details, times);
         preview.state().addBytes(times);
         preview.state().applyDiff(inv);
-        if (preview.intermediateFinalOutputAmount() > 0) {
-            this.job.addIntermediateFinalOutput(preview.intermediateFinalOutputAmount());
-        }
+        this.job.addIntermediateFinalOutput(preview.intermediateFinalOutputAmount());
         this.job.applyRecursiveMissingSeedPreview(preview.clearedRecursiveMissingSeeds(),
             preview.recursiveMissingSeeds());
         this.job.addRealSeededRecursiveRequests(preview.realSeededRecursiveRequests());
@@ -327,9 +430,7 @@ public class CraftingTreeProcess {
             return;
         }
 
-        if (preview.intermediateFinalOutputAmount() > 0) {
-            this.job.addIntermediateFinalOutput(preview.intermediateFinalOutputAmount());
-        }
+        this.job.addIntermediateFinalOutput(preview.intermediateFinalOutputAmount());
         this.job.applyRecursiveMissingSeedPreview(preview.clearedRecursiveMissingSeeds(),
             preview.recursiveMissingSeeds());
         this.reusablePreview = null;
@@ -339,10 +440,17 @@ public class CraftingTreeProcess {
         throws CraftBranchFailure, InterruptedException {
         this.job.handlePausing();
 
+        long previousRequestTimes = activeRequestTimes;
+        activeRequestTimes = times;
         this.job.pushProcess(this);
         try {
+            if (assemblerSimulation != null) {
+                requestAssembler(inv, times, false);
+                return;
+            }
             var containerItems = this.containerItems ? new KeyCounter() : null;
             long intermediateFinalOutputMarker = this.job.getIntermediateFinalOutputMarker();
+            var credited = creditContainers(inv, times);
 
             // request and remove inputs...
             requestInputs(inv, times, containerItems, null);
@@ -352,30 +460,33 @@ public class CraftingTreeProcess {
             // add container items
             if (containerItems != null) {
                 for (var stack : containerItems) {
-                    inv.insert(stack.getKey(), stack.getLongValue(), Actionable.MODULATE);
+                    long amount = stack.getLongValue() - (credited == null ? 0 : credited.get(stack.getKey()));
+                    if (amount > 0) inv.insert(stack.getKey(), amount, Actionable.MODULATE);
                     inv.addStackBytes(stack.getKey(), stack.getLongValue(), 1);
+                }
+            }
+            if (credited != null) {
+                for (var credit : credited) {
+                    long excess = credit.getLongValue() - (containerItems == null ? 0 : containerItems.get(credit.getKey()));
+                    if (excess <= 0) continue;
+                    long withdrawn = inv.extract(credit.getKey(), excess, Actionable.MODULATE);
+                    if (withdrawn < excess) job.addMissing(credit.getKey(), excess - withdrawn);
                 }
             }
 
             // add crafting results.
-            if (this.outputs instanceof RandomAccess) {
-                for (int i = 0, size = this.outputs.size(); i < size; i++) {
-                    var out = this.outputs.get(i);
-                    long outputAmount = LongMath.saturatedMultiply(out.amount(), times);
-                    if (isFinalOutputPseudoPattern()) {
-                        inv.insertPseudo(out.what(), outputAmount, Actionable.MODULATE);
-                    } else {
-                        inv.insert(out.what(), outputAmount, Actionable.MODULATE);
-                    }
+            for (var output : this.outputs) {
+                if (reusesCatalyst(output.what())) continue;
+                long amount = KeyAmounts.multiply(output.what(), output.amount(), times);
+                if (isFinalOutputPseudoPattern()) {
+                    inv.insertPseudo(output.what(), amount, Actionable.MODULATE);
+                } else {
+                    inv.insert(output.what(), amount, Actionable.MODULATE);
                 }
-            } else {
-                for (var out : this.outputs) {
-                    long outputAmount = LongMath.saturatedMultiply(out.amount(), times);
-                    if (isFinalOutputPseudoPattern()) {
-                        inv.insertPseudo(out.what(), outputAmount, Actionable.MODULATE);
-                    } else {
-                        inv.insert(out.what(), outputAmount, Actionable.MODULATE);
-                    }
+            }
+            if (reusableCatalysts != null) {
+                for (var catalyst : reusableCatalysts.values()) {
+                    inv.insert(catalyst.key(), catalyst.left(times), Actionable.MODULATE);
                 }
             }
 
@@ -384,8 +495,158 @@ public class CraftingTreeProcess {
             requestIntermediateFinalOutputReplacements(inv,
                 this.job.getIntermediateFinalOutputMarker() - intermediateFinalOutputMarker);
         } finally {
+            activeRequestTimes = previousRequestTimes;
             this.job.popProcess();
         }
+    }
+
+    boolean hasReturnedPrimaryOutput(AEKey key) {
+        if (assemblerSimulation == null || assemblerSimulation.defaultRemainderAmount(key) <= 0) return false;
+        for (var output : outputs) if (output.what().equals(key)) return true;
+        return false;
+    }
+
+    long getTimesRequiredForSiblingRemainders(CraftingTreeNode outputNode, CraftingSimulationState inventory,
+                                              long requestedItems, long times) {
+        if (assemblerSimulation == null || times <= 0) return times;
+        var remainders = assemblerSimulation.defaultRemainders();
+        if (remainders == null || remainders.isEmpty()) return times;
+        var owner = outputNode.getParentProcess();
+        if (owner == null || owner.activeRequestTimes <= 0) return times;
+        int requestedSlot = outputNode.getParentSlot();
+        for (int slot = 0; slot < owner.slotNodes.length; slot++) {
+            if (slot == requestedSlot) continue;
+            var key = owner.slotNodes[slot].getWhat();
+            boolean seen = false;
+            for (int previous = 0; previous < slot; previous++) {
+                if (previous != requestedSlot && owner.slotNodes[previous].getWhat().equals(key)) seen = true;
+            }
+            if (seen || remainders.get(key) <= 0) continue;
+            long netOutput = getEffectiveOutputCount(key);
+            if (netOutput <= 0) continue;
+            long required = 0;
+            for (int matching = slot; matching < owner.slotNodes.length; matching++) {
+                var sibling = owner.slotNodes[matching];
+                if (matching == requestedSlot || !sibling.getWhat().equals(key)) continue;
+                var catalyst = owner.reusableCatalysts == null ? null : owner.reusableCatalysts.get(key);
+                long amount = catalyst == null ? KeyAmounts.multiply(key, sibling.getTemplateAmount(),
+                    KeyAmounts.multiply(key, owner.inputs[matching].getMultiplier(), owner.activeRequestTimes))
+                    : catalyst.required(owner.activeRequestTimes);
+                required = KeyAmounts.add(key, required, amount);
+            }
+            long missing = Math.max(0, required - inventory.getAvailableAmount(key));
+            if (missing == 0) continue;
+            if (key.equals(outputNode.getWhat())) {
+                if (outputNode.remainderRequestIncludesSiblingInputs()) continue;
+                missing = KeyAmounts.add(key, missing, requestedItems);
+            }
+            times = Math.max(times, Math.ceilDiv(missing, netOutput));
+        }
+        return times;
+    }
+
+    private long requestAssembler(CraftingSimulationState inventory, long requested, boolean partial)
+        throws InterruptedException, CraftBranchFailure {
+        assemblerOutput = 0;
+        long done = 0;
+        while (done < requested) {
+            this.job.handlePausing();
+            var marker = this.job.createCalculationMarker();
+            var step = new ChildCraftingSimulationState(inventory);
+            try {
+                var result = Objects.requireNonNull(this.assemblerSimulation).select(step, true);
+                if (result == null) throw new CraftBranchFailure(this.parent.getWhat(), requested - done);
+                var acquisitions = new ObjectArrayList<>(result.consumed().keySet());
+                acquisitions.sort(Comparator.comparingInt(key -> this.job.getCraftingFor(key).isEmpty() ? 1 : 0));
+                for (var key : acquisitions) {
+                    if (step.getAvailableAmount(key) >= result.consumed().get(key)) continue;
+                    long amount = this.assemblerSimulation.required(result, key, requested - done);
+                    var node = new CraftingTreeNode(this.job, key, 1, null, -1);
+                    int slot = findSelectedInputSlot(result, key);
+                    if (slot >= 0) node.setRemainderRequestContext(this, slot, true);
+
+                    boolean boundary = this.job.interceptLocalBoundaryAvailability(key);
+                    node.request(step, amount, null);
+                    if (!boundary) step.insert(key, amount, Actionable.MODULATE);
+                }
+                result = this.assemblerSimulation.select(step, false);
+                if (result == null) throw new CraftBranchFailure(this.parent.getWhat(), requested - done);
+                var batch = CraftingAssemblerBatch.plan(this.assemblerSimulation, result, step, requested - done);
+                batch = extendAssemblerLifetime(step, batch, result, requested - done);
+                long times = batch.crafts;
+                if (times <= 0) throw new CraftBranchFailure(this.parent.getWhat(), requested - done);
+                batch.apply(step);
+                KeyCounterOps.forEach(batch.consumed, (key, amount) -> step.addStackBytes(key, amount, 1));
+                step.addCrafting(this.details, times);
+                step.addBytes(times);
+                step.applyDiff(inventory);
+                assemblerOutput = KeyAmounts.add(parent.getWhat(), assemblerOutput, batch.delta.get(parent.getWhat()));
+                done += times;
+            } catch (CraftBranchFailure failure) {
+                this.job.restoreCalculationMarker(marker);
+                if (partial) return done;
+                throw failure;
+            }
+        }
+        return done;
+    }
+
+    private int findSelectedInputSlot(CraftingAssemblerSimulation.Result result, AEKey key) {
+        for (int slot = 0; slot < result.inputs().size(); slot++) {
+            for (var input : result.inputs().get(slot)) if (input.what().equals(key)) return slot;
+        }
+        return -1;
+    }
+
+    /**
+     * Repeat a fully observed tool lifetime, acquiring replacements in bulk instead of rediscovering it per tool.
+     */
+    private CraftingAssemblerBatch extendAssemblerLifetime(CraftingSimulationState inventory, CraftingAssemblerBatch batch,
+                                                           CraftingAssemblerSimulation.Result first, long limit)
+        throws InterruptedException {
+        if (batch.crafts <= 0 || limit / batch.crafts < 2 || batch.returned.isEmpty()) return batch;
+        boolean wearsOut = false;
+        for (var peak : batch.peak) {
+            if (peak.getLongValue() <= 0) continue;
+            var key = peak.getKey();
+            if (first.consumed().get(key) == 0) return batch; // The observed run mixed different initial states.
+            if (batch.delta.get(key) >= 0) continue;
+            boolean encoded = false;
+            for (var input : this.inputs) if (input.getPossibleInputs()[0].what().equals(key)) encoded = true;
+            if (!encoded) return batch;
+            for (var returned : batch.returned) {
+                if (returned.getKey().getPrimaryKey() == key.getPrimaryKey()
+                    || Objects.requireNonNull(this.assemblerSimulation).acceptsReplacement(key, returned.getKey())) {
+                    // A still-usable (or rechargeable) remainder means this is only a lifetime prefix.
+                    if (batch.delta.get(returned.getKey()) > 0) return batch;
+                    wearsOut = true;
+                }
+            }
+        }
+        if (!wearsOut) return batch;
+        long repeats = limit / batch.crafts;
+        var marker = this.job.createCalculationMarker();
+        var expanded = new ChildCraftingSimulationState(inventory);
+        try {
+            var keys = new ObjectArrayList<>(batch.peak.keySet());
+            keys.sort(Comparator.comparingInt(key -> this.job.getCraftingFor(key).isEmpty() ? 1 : 0));
+            for (var key : keys) {
+                long amount = batch.required(key, repeats);
+                if (expanded.getAvailableAmount(key) >= amount) continue;
+                var node = new CraftingTreeNode(this.job, key, 1, null, -1);
+                boolean boundary = this.job.interceptLocalBoundaryAvailability(key);
+                node.request(expanded, amount, null);
+                if (!boundary) expanded.insert(key, amount, Actionable.MODULATE);
+            }
+            if (batch.repeats(expanded, repeats) == repeats) {
+                expanded.applyDiff(inventory);
+                return batch.repeated(repeats);
+            }
+        } catch (CraftBranchFailure failure) {
+            // The original batch is still feasible, including when CRAFT_LESS reaches a real resource limit.
+        }
+        this.job.restoreCalculationMarker(marker);
+        return batch;
     }
 
     private void requestInputs(CraftingSimulationState inv, long times, @Nullable KeyCounter containerItems,
@@ -399,21 +660,20 @@ public class CraftingTreeProcess {
             var key = node.getWhat();
             long requiredExtractBefore = inv.getRequiredExtractAmount(key);
             long missingBefore = this.job.getMissingItems().get(key);
-            node.request(inv, LongMath.saturatedMultiply(entry.getLongValue(), times), containerItems);
+            var catalyst = reusableCatalysts == null ? null : reusableCatalysts.get(key);
+            long units = catalyst == null ? KeyAmounts.multiply(key, entry.getLongValue(), times)
+                : catalyst.required(times);
+            node.request(inv, units, catalyst == null ? containerItems : null);
             recordTreeInputDisplayAmount(inv, node, requiredExtractBefore, missingBefore);
         }
     }
 
     private void requestIntermediateFinalOutputReplacements(CraftingSimulationState inv, long intermediateAmount)
         throws CraftBranchFailure, InterruptedException {
+        // The catalyst batch already requested every craft's other inputs. Its seed is not an extra craft.
+        if (reusesCatalyst(this.job.getOutput())) return;
         long outputCount = getOutputCount(this.job.getOutput());
         if (intermediateAmount <= 0 || outputCount <= 0 || !this.parent.getWhat().equals(this.job.getOutput())) {
-            return;
-        }
-        // A recursive final-output marker is the amount that must remain available to the
-        // executing job. Re-requesting this process would consume the same marker again and
-        // scale its seed inputs with the requested batch size.
-        if (this.job.isRecursiveFinalOutputInput(this.parent.getWhat())) {
             return;
         }
         var skippedInput = getSkippedRecursiveFinalOutputInput();
@@ -421,7 +681,7 @@ public class CraftingTreeProcess {
             return;
         }
 
-        long extraTimes = LongMath.saturatedAdd(intermediateAmount, outputCount - 1) / outputCount;
+        long extraTimes = Math.ceilDiv(intermediateAmount, outputCount);
         long marker = this.job.getIntermediateFinalOutputMarker();
         requestInputs(inv, extraTimes, null, skippedInput);
         this.job.restoreIntermediateFinalOutputMarker(marker);
@@ -469,10 +729,11 @@ public class CraftingTreeProcess {
     }
 
     public boolean hasTreeInputDisplayAmount(CraftingTreeNode node) {
-        return this.treeInputDisplayAmounts.containsKey(node);
+        return reusesCatalyst(node.getWhat()) || this.treeInputDisplayAmounts.containsKey(node);
     }
 
     public long getTreeInputDisplayAmount(CraftingTreeNode node) {
+        if (reusesCatalyst(node.getWhat())) return reusableCatalysts.get(node.getWhat()).required(treeRequestTimes);
         return this.treeInputDisplayAmounts.getLong(node);
     }
 
@@ -522,17 +783,20 @@ public class CraftingTreeProcess {
             for (int i = 0, size = this.outputs.size(); i < size; i++) {
                 var output = this.outputs.get(i);
                 if (what.matches(output)) {
-                    tot = LongMath.saturatedAdd(tot, output.amount());
+                    tot = KeyAmounts.add(what, tot, output.amount());
                 }
             }
         } else {
             for (var output : this.outputs) {
                 if (what.matches(output)) {
-                    tot = LongMath.saturatedAdd(tot, output.amount());
+                    tot = KeyAmounts.add(what, tot, output.amount());
                 }
             }
         }
 
+        if (assemblerSimulation != null) {
+            tot = KeyAmounts.add(what, tot, assemblerSimulation.defaultRemainderAmount(what));
+        }
         return tot;
     }
 
@@ -551,8 +815,8 @@ public class CraftingTreeProcess {
         for (var input : this.inputs) {
             for (var possibleInput : input.getPossibleInputs()) {
                 if (what.matches(possibleInput)) {
-                    total = LongMath.saturatedAdd(total,
-                        LongMath.saturatedMultiply(possibleInput.amount(), input.getMultiplier()));
+                    total = KeyAmounts.add(what, total,
+                        KeyAmounts.multiply(what, possibleInput.amount(), input.getMultiplier()));
                     break;
                 }
             }
@@ -562,21 +826,24 @@ public class CraftingTreeProcess {
     }
 
     void accumulateNet(KeyCounter netByKey) {
-        if (this.outputs instanceof RandomAccess) {
-            for (int i = 0, size = this.outputs.size(); i < size; i++) {
-                var output = this.outputs.get(i);
-                netByKey.add(output.what(), output.amount());
-            }
-        } else {
-            for (var output : this.outputs) {
-                netByKey.add(output.what(), output.amount());
+        accumulateNet(netByKey, 1);
+    }
+
+    void accumulateNet(KeyCounter netByKey, long times) {
+        for (var output : this.outputs) {
+            KeyAmounts.addTo(netByKey, output.what(), KeyAmounts.multiply(output.what(), output.amount(), times));
+        }
+        if (assemblerSimulation != null) {
+            var returned = assemblerSimulation.defaultRemainders();
+            if (returned != null) for (var entry : returned) {
+                KeyAmounts.addTo(netByKey, entry.getKey(), KeyAmounts.multiply(entry.getKey(), entry.getLongValue(), times));
             }
         }
         for (Object2LongMap.Entry<CraftingTreeNode> entry : this.nodes.object2LongEntrySet()) {
             var node = entry.getKey();
-            netByKey.add(node.getWhat(),
-                LongMath.saturatedSubtract(0, LongMath.saturatedMultiply(node.getTemplateAmount(),
-                    entry.getLongValue())));
+            KeyAmounts.addTo(netByKey, node.getWhat(),
+                -KeyAmounts.multiply(node.getWhat(), node.getTemplateAmount(),
+                    KeyAmounts.multiply(node.getWhat(), entry.getLongValue(), times)));
         }
     }
 
@@ -607,6 +874,10 @@ public class CraftingTreeProcess {
 
     public IPatternDetails getDetails() {
         return this.details;
+    }
+
+    @Nullable AEKey getRequestedKey() {
+        return parent == null ? null : parent.getWhat();
     }
 
     public List<PatternContainerGroup> getMachineGroups() {

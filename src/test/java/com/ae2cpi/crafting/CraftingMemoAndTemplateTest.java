@@ -53,28 +53,22 @@ final class CraftingMemoAndTemplateTest {
     }
 
     @Test
-    void memoKeyReusesDependencyFingerprintAcrossRequestSizes() {
-        var first = new ImprovedCraftingCalculation.MemoKey(null, 4, 17);
-        var differentAmount = new ImprovedCraftingCalculation.MemoKey(null, 5, 17);
-        var differentContext = new ImprovedCraftingCalculation.MemoKey(null, 4, 18);
-
-        assertEquals(first, differentAmount);
-        assertEquals(first.hashCode(), differentAmount.hashCode());
-        assertNotEquals(first, differentContext);
-    }
-
-    @Test
-    void bundleKeyUsesOutputAndPrimaryPattern() {
+    void memoReplayRequiresTheSameDemandAndObservedRealAndPseudoInventory() {
         var key = testKey();
-        var firstPattern = mock(IPatternDetails.class);
-        var secondPattern = mock(IPatternDetails.class);
-        var first = new ImprovedCraftingCalculation.BundleKey(key, firstPattern);
-        var same = new ImprovedCraftingCalculation.BundleKey(key, firstPattern);
-        var differentPattern = new ImprovedCraftingCalculation.BundleKey(key, secondPattern);
+        var parent = stateWith(key, 4);
+        parent.insertPseudo(key, 2, Actionable.MODULATE);
+        var child = new ChildCraftingSimulationState(parent);
+        child.recordInventoryReads();
+        child.extract(key, 4, Actionable.MODULATE);
+        child.extractPseudo(key, 1, Actionable.MODULATE);
+        var memo = new ImprovedCraftingCalculation.MemoResult(child.freezeDiff(), child.inventoryReads(),
+            new KeyCounter(), 1);
 
-        assertEquals(first, same);
-        assertEquals(first.hashCode(), same.hashCode());
-        assertNotEquals(first, differentPattern);
+        assertTrue(memo.isApplicable(parent, 1));
+        assertFalse(memo.isApplicable(parent, 2));
+        assertFalse(memo.isApplicable(stateWith(key, 4), 1));
+        parent.insert(key, 1, Actionable.MODULATE);
+        assertFalse(memo.isApplicable(parent, 1));
     }
 
     @Test
@@ -112,23 +106,6 @@ final class CraftingMemoAndTemplateTest {
         var byteOverflow = new ChildCraftingSimulationState(stateWith(key, 0));
         byteOverflow.addBytes(Double.MAX_VALUE);
         assertNull(byteOverflow.freezeDiff().scaleStrict(2));
-    }
-
-    @Test
-    void bundleScalesFullMemoResultWithCeilSemantics() {
-        var key = testKey();
-        var result = new ImprovedCraftingCalculation.MemoResult();
-        result.recordExtraction(key, 4);
-        result.recordContainerItem(key, 1);
-        result.recordMissing(key, 1);
-
-        var scaled = new ImprovedCraftingCalculation.Bundle(result, 2).scale(3);
-
-        assertNotNull(scaled);
-        assertTrue(scaled.isSatisfiable(stateWith(key, 6)));
-        assertFalse(scaled.isSatisfiable(stateWith(key, 5)));
-        assertEquals(2, scaled.containerItems.get(key));
-        assertEquals(2, scaled.missingItems.get(key));
     }
 
     @Test
@@ -199,6 +176,20 @@ final class CraftingMemoAndTemplateTest {
     }
 
     @Test
+    void emissionOverflowDoesNotCommitAnyInventoryChanges() {
+        var key = testKey();
+        var child = new ChildCraftingSimulationState(stateWith(key, 5));
+        child.extract(key, 3, Actionable.MODULATE);
+        child.emitItems(key, 1);
+        var parent = stateWith(key, 5);
+        parent.emitItems(key, Long.MAX_VALUE);
+        assertThrows(AmountOverflowException.class, () -> child.freezeDiff().applyTo(parent));
+        assertEquals(5, parent.getAvailableAmount(key));
+        assertEquals(0, parent.getRequiredExtractAmount(key));
+        assertEquals(Long.MAX_VALUE, parent.getEmittedItems().get(key));
+    }
+
+    @Test
     void simulationDiffChecksPseudoAvailabilityBeforeReplay() {
         var key = testKey();
         var source = stateWith(key, 0);
@@ -211,17 +202,10 @@ final class CraftingMemoAndTemplateTest {
         var available = stateWith(key, 0);
         available.insertPseudo(key, 3, Actionable.MODULATE);
         assertTrue(diff.canApplyTo(available));
-    }
-
-    @Test
-    void memoResultWithRealAndPseudoSideEffectsRemainsEligible() {
-        var key = testKey();
-        var memo = new ImprovedCraftingCalculation.MemoResult();
-        memo.recordExtraction(key, 2);
-        memo.recordPseudo(key, 1);
-
-        assertTrue(memo.isApplicable(stateWith(key, 2)));
-        assertFalse(memo.isApplicable(stateWith(key, 1)));
+        var nested = new ChildCraftingSimulationState(available);
+        assertTrue(diff.canApplyTo(nested));
+        diff.applyTo(nested);
+        assertEquals(0, nested.extractPseudo(key, 3, Actionable.SIMULATE));
     }
 
     @Test

@@ -24,6 +24,7 @@ import appeng.me.cluster.implementations.CraftingCPUCluster;
 import appeng.me.service.CraftingService;
 import com.ae2cpi.crafting.CraftingCompatibilityRegistry;
 import com.ae2cpi.crafting.ExecutingCraftingJobExtension;
+import com.ae2cpi.crafting.PseudoPatternDetails;
 import com.ae2cpi.crafting.ExecutingCraftingJobState;
 import com.ae2cpi.crafting.ExecutingCraftingTaskExtension;
 import com.ae2cpi.crafting.RealInputTrackingInventoryView;
@@ -69,16 +70,6 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
 
     @Shadow
     protected abstract void finishJob(boolean success);
-
-    @Inject(method = "trySubmitJob", at = @At(value = "INVOKE", target = "Lappeng/me/cluster/implementations/CraftingCPUCluster;updateOutput(Lappeng/api/stacks/GenericStack;)V"), require = 1)
-    private void ae2cpi$importTemporaryProviders(IGrid grid, ICraftingPlan plan, IActionSource src,
-                                                 ICraftingRequester requester,
-                                                 CallbackInfoReturnable<ICraftingSubmitResult> callback) {
-        if (job != null) {
-            var importedPlan = plan instanceof ForceCraftingPlanView forcePlan ? forcePlan.delegate() : plan;
-            ((ExecutingCraftingJobExtension) job).ae2cpi$importPlan(importedPlan);
-        }
-    }
 
     @Inject(method = "tickCraftingLogic", at = @At("HEAD"), require = 1)
     private void ae2cpi$returnStandaloneOutputOnTick(IEnergyService eg,
@@ -188,7 +179,7 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
     @Override
     public boolean ae2cpi$canMergeJob(ICraftingPlan plan) {
         var currentJob = job;
-        if (currentJob == null || plan.simulation()) {
+        if (currentJob == null || !ForceCraftingPlanView.canSubmit(plan, true)) {
             return false;
         }
         var extension = (ExecutingCraftingJobExtension) currentJob;
@@ -237,6 +228,7 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
             return self.trySubmitJob(grid, plan, source, requester);
         }
 
+        if (!ForceCraftingPlanView.canSubmit(plan, true)) return CraftingSubmitResult.INCOMPLETE_PLAN;
         var cpuCluster = cluster;
         if (job != null) {
             return CraftingSubmitResult.CPU_BUSY;
@@ -422,7 +414,8 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
     private int ae2cpi$tryPush(ExecutingCraftingJob currentJob, ExecutingCraftingJobExtension extension,
                                IPatternDetails details, ICraftingProvider provider,
                                ExecutingCraftingTaskExtension task, IEnergyService energyService, Level level) {
-        int multiplier = 1;
+        int multiplier = extension.ae2cpi$dispatchLimit(details, 1);
+        if (multiplier == 0) return 0;
         double onePatternPower = ae2cpi$calculateSinglePatternPower(details);
         if (ae2cpi$getMaxAffordableMultiplier(onePatternPower, energyService, multiplier) <= 0) {
             return 0;
@@ -434,7 +427,7 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
             ? new RealInputTrackingInventoryView(inventory) : inventory;
         var expectedOutputs = new KeyCounter();
         var expectedContainerItems = new KeyCounter();
-        var inputs = ae2cpi$extractPatternInputs(details, source, level, expectedOutputs,
+        var inputs = ae2cpi$extractPatternInputs(details, extension.ae2cpi$protectSeeds(details, source), level, expectedOutputs,
             expectedContainerItems, multiplier);
         if (inputs == null) {
             return 0;
@@ -453,6 +446,7 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
 
         energyService.extractAEPower(patternPower, Actionable.MODULATE, PowerMultiplier.CONFIG);
         task.ae2cpi$setValue(task.ae2cpi$getValue() - multiplier);
+        extension.ae2cpi$dispatchAccepted(details, multiplier);
         if (finalPseudo) {
             ae2cpi$recordPseudoOutputs(currentJob, extension, source, expectedOutputs,
                 expectedContainerItems, temporary);
@@ -571,6 +565,11 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
     private KeyCounter[] ae2cpi$extractPatternInputs(IPatternDetails details, ICraftingInventory source,
                                                      Level level, KeyCounter outputs, KeyCounter containerItems,
                                                      int multiplier) {
+        if (!PseudoPatternDetails.isPseudo(details)
+            && PseudoPatternDetails.unwrap(details) instanceof appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern assembler) {
+            return com.ae2cpi.crafting.CraftingAssemblerSimulation.extractInputs(assembler, source, level,
+                outputs, containerItems, multiplier);
+        }
         var inputs = details.getInputs();
         var holder = new KeyCounter[inputs.length];
         for (int slot = 0; slot < inputs.length; slot++) {

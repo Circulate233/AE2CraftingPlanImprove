@@ -66,6 +66,9 @@ public record LocalDisplayFragment(AEKey output, long amount, long missing, List
                     }
                     long childAmount = LongMath.saturatedMultiply(child.getAmount(), entry.getLongValue());
                     childAmount = LongMath.saturatedMultiply(childAmount, processTimes);
+                    if (process.hasTreeInputDisplayAmount(child)) {
+                        childAmount = process.getTreeInputDisplayAmount(child);
+                    }
                     if (childAmount <= 0) continue;
                     inputs.add(capture(child, childAmount, boundaryKeys, path, remainingMissing));
                 }

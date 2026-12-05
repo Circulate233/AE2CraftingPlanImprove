@@ -2,7 +2,7 @@ package com.ae2cpi.crafting.graph;
 
 import appeng.api.config.Actionable;
 import appeng.api.stacks.AEKey;
-import appeng.api.stacks.GenericStack;
+import com.ae2cpi.crafting.KeyAmounts;
 import appeng.api.stacks.KeyCounter;
 import com.ae2cpi.crafting.CraftBranchFailure;
 import com.ae2cpi.crafting.ImprovedCraftingCalculation;
@@ -77,7 +77,8 @@ public class GraphExecutor {
         CraftingSimulationState inv, boolean captureDisplay) throws InterruptedException {
         var order = graph.getTopologicalOrder();
         var snapshot = captureDisplay ? CraftingGraphDisplaySnapshot.builder(graph) : null;
-        var appliedComponents = new IntOpenHashSet();
+        var topology = graph.getTopology();
+        var appliedComponents = topology.isCondensed() ? new IntOpenHashSet() : null;
 
         for (int nodeIndex = order.size() - 1; nodeIndex >= 0; nodeIndex--) {
             var node = order.get(nodeIndex);
@@ -87,6 +88,11 @@ public class GraphExecutor {
                     applyLocalComponent(node.getLocalComponentId(), inv, snapshot);
                 }
                 continue;
+            }
+            int componentId = topology.isCondensed() ? topology.getComponentId(node) : -1;
+            var component = componentId < 0 ? null : graph.getSccPlan(componentId);
+            if (component != null && component.ring() && appliedComponents.add(componentId)) {
+                claimRingSeeds(component, inv, snapshot);
             }
             if (node.isExternalLeaf()) {
                 boolean root = node == graph.getRootNode();
@@ -102,11 +108,11 @@ public class GraphExecutor {
                 continue;
             }
             if (snapshot != null) snapshot.recordNode(node);
-            if (node.getCraftTimes() == 0 && !hasCycleSeed(node)) continue;
+            if (node.getCraftTimes() == 0 && !hasCycleSeed(node) && (component == null || !component.ring())) continue;
             if (node.isLocalUnit()) {
                 applyLocalUnit(node, inv, snapshot);
             } else {
-                applyNode(node, inv, snapshot);
+                applyNode(node, inv, snapshot, component);
             }
         }
         var root = graph.getRootNode();
@@ -120,6 +126,28 @@ public class GraphExecutor {
         }
         if (snapshot != null) snapshot.setRequestedAmount(root.getDemandAmount());
         return snapshot;
+    }
+
+    private void claimRingSeeds(SccPlan component, CraftingSimulationState inv,
+                                @Nullable CraftingGraphDisplaySnapshot.Builder snapshot) {
+        // Claim all starting stock before any node can publish the ring's net outputs.
+        for (var member : component.nodes()) {
+            for (var edge : member.getInputs()) {
+                if (!edge.cycleCut()) continue;
+                long required = edge.seedDemand();
+                long got = inv.extract(edge.inputKey(), required, Actionable.MODULATE);
+                long missing = required - got;
+                edge.recordSeedResult(got, missing);
+                if (missing > 0) {
+                    calc.recordGraphRecursiveSeed(member.getWhat(), edge.inputKey(), required, got, missing, 0);
+                    if (edge.inputKey().equals(calc.getOutput())) calc.addIntermediateFinalOutput(missing);
+                }
+                if (snapshot != null) {
+                    long consumed = KeyAmounts.multiply(edge.inputKey(), member.getCraftTimes(), edge.amountPerCraft());
+                    snapshot.recordRingInput(edge, consumed, required, got);
+                }
+            }
+        }
     }
 
     private void applyLocalComponent(int componentId, CraftingSimulationState inv,
@@ -239,7 +267,7 @@ public class GraphExecutor {
     }
 
     private void applyNode(CraftingGraphNode node, CraftingSimulationState inv,
-                           @Nullable CraftingGraphDisplaySnapshot.Builder snapshot) {
+                           @Nullable CraftingGraphDisplaySnapshot.Builder snapshot, @Nullable SccPlan sccPlan) throws InterruptedException {
         long times = node.getCraftTimes();
         var pattern = node.getPattern();
 
@@ -248,9 +276,18 @@ public class GraphExecutor {
             return;
         }
 
-        for (var edge : node.getInputs()) {
+        boolean ring = sccPlan != null && sccPlan.ring();
+        CraftingGraphEdge cycleCut = null;
+        var inputs = node.getInputs();
+        for (int inputIndex = 0; inputIndex < inputs.size(); inputIndex++) {
+            var edge = inputs.get(inputIndex);
+            if (ring && edge.cycleCut()) {
+                inv.addStackBytes(edge.inputKey(), edge.seedAllocated(), 1);
+                continue;
+            }
+            if (cycleCut == null && edge.cycleCut()) cycleCut = edge;
             long needed = edge.cycleCut() ? edge.seedDemand()
-                : LongMath.saturatedMultiply(edge.amountPerCraft(), times);
+                : KeyAmounts.multiply(edge.inputKey(), edge.amountPerCraft(), times);
             boolean ownsInputBytes = edge.producer() == null
                 || (edge.producer().getLocalComponentId() < 0 && !edge.producer().isLocalUnit());
             if (ownsInputBytes && !edge.cycleCut()) {
@@ -272,6 +309,7 @@ public class GraphExecutor {
                 edge.recordSeedResult(got, shortfall);
                 calc.recordGraphRecursiveSeed(node.getWhat(), edge.inputKey(), needed, got, shortfall,
                     edge.reserveDemand());
+                if (shortfall > 0 && edge.inputKey().equals(calc.getOutput())) calc.addIntermediateFinalOutput(shortfall);
             }
             if (snapshot != null) snapshot.recordEdge(edge, needed, got);
             if (shortfall > 0) {
@@ -281,25 +319,12 @@ public class GraphExecutor {
             }
         }
 
-        CraftingGraphEdge cycleCut = null;
-        for (var edge : node.getInputs()) {
-            if (edge.cycleCut()) {
-                cycleCut = edge;
-                break;
-            }
-        }
-        for (GenericStack output : node.getOutputs()) {
-            long outputAmount = LongMath.saturatedMultiply(output.amount(), times);
-            if (cycleCut != null && output.what().equals(node.getWhat())) {
-                int componentId = graph.getTopology().getComponentId(node);
-                var sccPlan = graph.getSccPlan(componentId);
-                if (sccPlan != null) {
-                    // Replace the planned seed portion with the amount actually allocated. Missing seeds must not
-                    // become synthetic output; the remaining planned amount is the real net gain of crafted batches.
-                    long planned = sccPlan.plannedOutput(node);
-                    long netGain = Math.max(0, planned - cycleCut.seedRequired());
-                    outputAmount = LongMath.saturatedAdd(cycleCut.seedAllocated(), netGain);
-                }
+        var outputs = node.getOutputs();
+        for (int outputIndex = 0; outputIndex < outputs.size(); outputIndex++) {
+            var output = outputs.get(outputIndex);
+            long outputAmount = KeyAmounts.multiply(output.what(), output.amount(), times);
+            if ((ring || cycleCut != null) && output.what().equals(node.getWhat())) {
+                outputAmount = sccPlan.plannedOutput(node);
             }
             if (calc.isPseudo(pattern) && output.what().equals(calc.getOutput())) {
                 inv.insertPseudo(output.what(), outputAmount, Actionable.MODULATE);
@@ -309,9 +334,15 @@ public class GraphExecutor {
             if (snapshot != null) snapshot.recordOutput(node, output.what(), outputAmount);
         }
 
-        inv.addCrafting(pattern, times);
+        if (times > 0) inv.addCrafting(pattern, times);
 
         inv.addBytes(times);
+
+        if ((ring || cycleCut != null) && node == graph.getRootNode()) {
+            // The ring takes back what was crafted of the requested item beyond the request; the CPU keeps it
+            long crafted = KeyAmounts.multiply(node.getWhat(), node.getOutputPerCraft(), times);
+            calc.addIntermediateFinalOutput(Math.max(0, crafted - node.getDemandAmount()));
+        }
     }
 
     private void applyEmitter(CraftingGraphNode node, CraftingSimulationState inv,

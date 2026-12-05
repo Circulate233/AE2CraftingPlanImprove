@@ -81,6 +81,22 @@ public final class CraftingServiceExtensionRegistry {
             return true;
         }
 
+        synchronized Object cacheGeneration() {
+            return memoCache;
+        }
+
+        synchronized boolean memoEnabled() {
+            return memoCacheSize > 0;
+        }
+
+        synchronized GraphLease takeCachedGraph(AEKey output, Object generation) {
+            return memoCache == generation ? takeCachedGraph(output) : null;
+        }
+
+        synchronized CraftingGraph snapshotGraph(AEKey output, long providers, long compatibility) {
+            return providerRevision == providers && compatibilityRevision == compatibility ? graphCache.get(output) : null;
+        }
+
         public synchronized GraphLease takeCachedGraph(AEKey output) {
             return new GraphLease(providerRevision, compatibilityRevision, graphCache.remove(output));
         }
@@ -109,15 +125,12 @@ public final class CraftingServiceExtensionRegistry {
         synchronized Cache<Object, Object> prepareForPlanning(long currentProviderRevision,
                                                               long currentCompatibilityRevision,
                                                               int configuredCacheSize) {
-            if (configuredCacheSize != memoCacheSize) {
-                rebuildMemoCache(configuredCacheSize);
-            }
-            if (providerRevision != currentProviderRevision
+            if (configuredCacheSize != memoCacheSize || providerRevision != currentProviderRevision
                 || compatibilityRevision != currentCompatibilityRevision) {
                 providerRevision = currentProviderRevision;
                 compatibilityRevision = currentCompatibilityRevision;
                 graphCache.clear();
-                memoCache.invalidateAll();
+                rebuildMemoCache(configuredCacheSize);
             }
             return memoCache;
         }

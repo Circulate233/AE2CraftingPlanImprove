@@ -24,5 +24,9 @@
   "ae2cpi.pseudo_crafting_card.line1": "Patterns sent by a Pattern Provider complete without waiting for results to return.",
   "ae2cpi.pseudo_crafting_card.line2": "Pseudo outputs remain available as crafting dependencies and can trigger follow-up patterns.",
   "item.ae2cpi.pseudo_crafting_card": "Pseudo Crafting Card",
-  "item.ae2cpi.force_crafting_card": "Force Crafting Card"
+  "item.ae2cpi.force_crafting_card": "Force Crafting Card",
+  "ae2cpi.crafting_replay_limit": "Could not validate the plan for %s x %s within %s simulation passes.",
+  "ae2cpi.crafting_recipe_stalled": "The plan for %s x %s stalled at %s with %s crafts remaining.",
+  "ae2cpi.crafting_shortage_resolution_limit": "Could not resolve the missing inputs for %s x %s within %s attempts.",
+  "ae2cpi.crafting_plan_unbalanced": "The plan for %s x %s is short of %s x %s."
 }

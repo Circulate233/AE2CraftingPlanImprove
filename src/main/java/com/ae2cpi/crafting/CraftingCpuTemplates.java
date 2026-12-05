@@ -6,7 +6,6 @@ import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
 import appeng.crafting.execution.InputTemplate;
 import com.ae2cpi.crafting.inv.ICraftingInventory;
-import com.google.common.math.LongMath;
 import net.minecraft.world.level.Level;
 
 import java.util.HashSet;
@@ -79,13 +78,13 @@ public final class CraftingCpuTemplates {
     }
 
     public static long extractTemplates(ICraftingInventory inventory, InputTemplate template, long multiplier) {
-        long maxTotal = LongMath.saturatedMultiply(template.amount(), multiplier);
+        long maxTotal = KeyAmounts.multiply(template.key(), template.amount(), multiplier);
         long extracted = inventory.extract(template.key(), maxTotal, Actionable.SIMULATE);
         if (extracted == 0 || template.amount() == 0) {
             return 0;
         }
         multiplier = wholeTemplateCount(extracted, template.amount());
-        maxTotal = LongMath.saturatedMultiply(template.amount(), multiplier);
+        maxTotal = KeyAmounts.multiply(template.key(), template.amount(), multiplier);
         if (maxTotal == 0) {
             return 0;
         }

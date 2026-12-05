@@ -26,7 +26,7 @@ import appeng.api.stacks.AEKey;
  * Simplified inventory with unbounded capacity and support for multiple IAEStacks. Used for crafting, both for the
  * simulation and for the CPU's own inventory.
  */
-public interface ICraftingInventory {
+public interface ICraftingInventory extends appeng.crafting.inv.ICraftingInventory {
     /**
      * Inject items. Can never fail.
      */

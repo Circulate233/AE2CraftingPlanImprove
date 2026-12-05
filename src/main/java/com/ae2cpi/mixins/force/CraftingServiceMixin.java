@@ -1,6 +1,7 @@
 package com.ae2cpi.mixins.force;
 
 import appeng.api.networking.IGrid;
+import com.ae2cpi.force.ForceCraftingPlanView;
 import appeng.api.networking.IGridNode;
 import appeng.api.networking.crafting.ICraftingCPU;
 import appeng.api.networking.crafting.ICraftingPlan;
@@ -82,7 +83,7 @@ public abstract class CraftingServiceMixin implements ForceCraftingService {
             || !forceRequester.ae2cpi$canForceStartCrafting(job))) {
             forceStart = false;
         }
-        if (job.simulation() || (!forceStart && !job.missingItems().isEmpty())) {
+        if (!ForceCraftingPlanView.canSubmit(job, forceStart)) {
             return CraftingSubmitResult.INCOMPLETE_PLAN;
         }
         if (!job.missingItems().isEmpty()
@@ -146,7 +147,7 @@ public abstract class CraftingServiceMixin implements ForceCraftingService {
     private CraftingCPUCluster ae2cpi$findMergeCpu(
             ICraftingPlan job, ICraftingCPU target,
             IActionSource source) {
-        if (job.simulation()) {
+        if (!ForceCraftingPlanView.canSubmit(job, true)) {
             return null;
         }
         if (target instanceof CraftingCPUCluster selected) {

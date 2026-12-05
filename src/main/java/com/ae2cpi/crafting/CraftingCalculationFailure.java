@@ -16,6 +16,10 @@ public final class CraftingCalculationFailure extends RuntimeException {
         return message;
     }
 
+    public static CraftingCalculationFailure withDetails(String key, Object... arguments) {
+        return new CraftingCalculationFailure(Component.translatable(key, arguments));
+    }
+
     public static Component getCraftingErrorText(Throwable error) {
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
             if (cause instanceof CraftingCalculationFailure failure) {

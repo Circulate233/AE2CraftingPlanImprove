@@ -1,6 +1,7 @@
 package com.ae2cpi.mixins.force;
 
 import appeng.api.networking.IGrid;
+import com.ae2cpi.force.ForceCraftingPlanView;
 import appeng.api.networking.crafting.CalculationStrategy;
 import appeng.api.networking.crafting.ICraftingCPU;
 import appeng.api.networking.crafting.ICraftingPlan;
@@ -209,7 +210,7 @@ public abstract class CraftConfirmMenuMixin extends AEBaseMenu implements ForceC
     @Unique
     private boolean ae2cpi$isCachedMergeableCpu(ICraftingCPU cpu) {
         var grid = getGrid();
-        if (grid == null || result == null || result.simulation()
+        if (grid == null || result == null || !ForceCraftingPlanView.canSubmit(result, true)
             || !(cpu instanceof CraftingCPUCluster cluster)
             || !cluster.canBeAutoSelectedFor(getActionSrc())) {
             return false;
@@ -222,7 +223,7 @@ public abstract class CraftConfirmMenuMixin extends AEBaseMenu implements ForceC
 
     @Unique
     private boolean ae2cpi$canMergeCurrentResult(IGrid grid) {
-        if (result == null || result.simulation()) {
+        if (result == null || !ForceCraftingPlanView.canSubmit(result, true)) {
             return false;
         }
         var craftingService = grid.getCraftingService();
@@ -261,7 +262,7 @@ public abstract class CraftConfirmMenuMixin extends AEBaseMenu implements ForceC
             sendClientAction(AE2CPI_ACTION_FORCE_START_JOB, flags);
             return;
         }
-        if (result == null || result.simulation() || (!forceStart && !result.missingItems().isEmpty())) {
+        if (result == null || !ForceCraftingPlanView.canSubmit(result, forceStart)) {
             return;
         }
 

@@ -4,7 +4,7 @@ import appeng.api.crafting.IPatternDetails;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
 import appeng.api.stacks.KeyCounter;
-import com.google.common.math.LongMath;
+import com.ae2cpi.crafting.KeyAmounts;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectList;
 import it.unimi.dsi.fastutil.objects.ObjectLists;
@@ -150,7 +150,7 @@ public class CraftingGraphNode {
     }
 
     public void addDemandAmount(long amount) {
-        this.demandAmount = LongMath.saturatedAdd(this.demandAmount, amount);
+        this.demandAmount = KeyAmounts.add(what, this.demandAmount, amount);
     }
 
     public long getCraftTimes() {

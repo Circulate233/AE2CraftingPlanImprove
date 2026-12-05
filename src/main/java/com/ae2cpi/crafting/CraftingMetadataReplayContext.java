@@ -4,6 +4,7 @@ import appeng.api.crafting.IPatternDetails;
 import appeng.api.networking.crafting.CalculationStrategy;
 import appeng.api.networking.crafting.ICraftingProvider;
 import appeng.api.stacks.GenericStack;
+import appeng.api.stacks.AEKey;
 import com.ae2cpi.crafting.inv.NetworkCraftingSimulationState;
 import net.minecraft.world.level.Level;
 
@@ -27,6 +28,8 @@ public final class CraftingMetadataReplayContext {
     private final long recursiveIngredientReserveAmount;
     private final boolean graphOptimizationEnabled;
     private final long calculatedAmount;
+    private final boolean greedy;
+    private final Map<AEKey, IPatternDetails> choices;
 
     public CraftingMetadataReplayContext(Level level, GenericStack output, CalculationStrategy strategy,
                                          NetworkCraftingSimulationState networkInventory,
@@ -36,7 +39,8 @@ public final class CraftingMetadataReplayContext {
                                          Map<IPatternDetails, CompatibilityFlags> compatibilityFlags,
                                          long recursiveIngredientReserveAmount,
                                          boolean graphOptimizationEnabled,
-                                         long calculatedAmount) {
+                                         long calculatedAmount, boolean greedy,
+                                         Map<AEKey, IPatternDetails> choices) {
         this.level = level;
         this.output = output;
         this.strategy = strategy;
@@ -48,6 +52,8 @@ public final class CraftingMetadataReplayContext {
         this.recursiveIngredientReserveAmount = recursiveIngredientReserveAmount;
         this.graphOptimizationEnabled = graphOptimizationEnabled;
         this.calculatedAmount = calculatedAmount;
+        this.greedy = greedy;
+        this.choices = Map.copyOf(choices);
     }
 
     ImprovedCraftingCalculation createCalculation() {
@@ -92,6 +98,14 @@ public final class CraftingMetadataReplayContext {
 
     boolean graphOptimizationEnabled() {
         return graphOptimizationEnabled;
+    }
+
+    boolean greedy() {
+        return greedy;
+    }
+
+    Map<AEKey, IPatternDetails> choices() {
+        return choices;
     }
 
     long calculatedAmount() {

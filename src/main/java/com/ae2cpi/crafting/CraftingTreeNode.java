@@ -29,7 +29,6 @@ import com.ae2cpi.crafting.inv.ICraftingInventory;
 import com.google.common.math.LongMath;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
-import it.unimi.dsi.fastutil.objects.Reference2LongOpenHashMap;
 import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
 
@@ -63,6 +62,9 @@ public class CraftingTreeNode {
      */
     private ObjectArrayList<CraftingTreeProcess> nodes = null;
     private Boolean selfReturningRemainderInput;
+    private CraftingTreeProcess remainderRequestOwner;
+    private int remainderRequestSlot = -1;
+    private boolean remainderRequestIncludesSiblingInputs;
     private boolean recursiveDisplayNodesInitialized;
 
     public CraftingTreeNode(ImprovedCraftingCalculation job, AEKey what, long amount,
@@ -179,12 +181,7 @@ public class CraftingTreeNode {
                 return;
             }
             if (this.job.cycleHasNetOutput(this.what) && this.job.canUseMissingItems()) {
-                var missingSeed = this.job.getMissingRecursiveSeedForRequest(this.what);
-                if (missingSeed != null) {
-                    job.addMissing(missingSeed.what(), missingSeed.amount());
-                } else {
-                    job.addMissing(this.what, totalRequestedItems);
-                }
+                job.reportMissingRecursiveRequest(this.what, totalRequestedItems);
                 return;
             }
             if (this.job.canUseMissingItems()) {
@@ -205,33 +202,36 @@ public class CraftingTreeNode {
     private void requestInner(CraftingSimulationState inv, long requestedAmount,
                               @Nullable KeyCounter containerItems)
         throws CraftBranchFailure, InterruptedException {
-        buildChildPatterns();
-        var primaryPattern = !this.nodes.isEmpty() ? this.nodes.getFirst().details : null;
-
-        if (primaryPattern != null && requestedAmount > 0) {
-            var bundleKey = new ImprovedCraftingCalculation.BundleKey(this.what, primaryPattern);
-            var bundle = this.job.getBundle(bundleKey);
-            if (bundle != null) {
-                long craftTimes = divideCeil(getTotalRequestedItems(requestedAmount),
-                    primaryPattern.getPrimaryOutput().amount());
-                var scaled = bundle.scale(craftTimes);
-                if (scaled.isSatisfiable(inv)) {
-                    applyBundle(scaled, inv, containerItems);
-                    return;
-                }
-            }
+        if (!job.isMemoRecording()) {
+            requestUncached(inv, requestedAmount, containerItems);
+            return;
         }
-
-        var memoKey = ImprovedCraftingCalculation.MemoKey.create(this.what, this.job);
-        var cached = this.job.getMemoResult(memoKey);
-        if (cached != null && cached.isApplicable(inv)) {
-            applyMemoResult(cached, inv, containerItems, requestedAmount);
+        var key = new ImprovedCraftingCalculation.MemoKey(job.getOutput(), what, parentInput, amount,
+            canUsePseudoInputs(), isTopLevelRequestedOutput());
+        var cached = job.getMemoResult(key);
+        if (cached != null && cached.isApplicable(inv, requestedAmount)) {
+            cached.diff().applyTo(inv);
+            if (containerItems != null) containerItems.addAll(cached.containers());
             return;
         }
 
-        MemoSnapshot snapshot = MemoSnapshot.capture(inv, this.job);
-        MemoRecorder recorder = new MemoRecorder();
+        // Isolate the transaction so a returned catalyst still contributes its peak extraction.
+        var child = new ChildCraftingSimulationState(inv);
+        child.recordInventoryReads();
+        var containers = new KeyCounter();
+        long effects = job.memoSideEffects();
+        requestUncached(child, requestedAmount, containers);
+        var diff = child.freezeDiff();
+        diff.applyTo(inv);
+        if (containerItems != null) containerItems.addAll(containers);
+        if (effects == job.memoSideEffects()) {
+            job.putMemoResult(key, new ImprovedCraftingCalculation.MemoResult(diff, child.inventoryReads(),
+                containers, requestedAmount));
+        }
+    }
 
+    private void requestUncached(CraftingSimulationState inv, long requestedAmount,
+                                 @Nullable KeyCounter containerItems) throws CraftBranchFailure, InterruptedException {
         inv.addStackBytes(what, amount, requestedAmount);
 
         /*
@@ -247,18 +247,10 @@ public class CraftingTreeNode {
                 if (extracted > 0) {
                     requestedAmount -= extracted;
                     addContainerItems(template.key(), extracted, containerItems);
-                    if (this.parentInput != null) {
-                        var containerItem = this.parentInput.getRemainingKey(template.key());
-                        if (containerItem != null) {
-                            recorder.recordContainerItem(containerItem, extracted);
-                        }
-                    }
                     this.job.addIntermediateFinalOutputInput(template.key(),
-                        LongMath.saturatedMultiply(extracted, template.amount()));
+                        KeyAmounts.multiply(template.key(), extracted, template.amount()));
 
                     if (requestedAmount == 0) {
-                        var result = recorder.build(snapshot, inv, this.job, requestedAmount);
-                        this.job.putMemoResult(memoKey, result);
                         return;
                     }
                 }
@@ -275,16 +267,8 @@ public class CraftingTreeNode {
 
                     requestedAmount -= extracted;
                     addContainerItems(template.key(), extracted, containerItems);
-                    if (this.parentInput != null) {
-                        var containerItem = this.parentInput.getRemainingKey(template.key());
-                        if (containerItem != null) {
-                            recorder.recordContainerItem(containerItem, extracted);
-                        }
-                    }
 
                     if (requestedAmount == 0) {
-                        var result = recorder.build(snapshot, inv, this.job, requestedAmount);
-                        this.job.putMemoResult(memoKey, result);
                         return;
                     }
                 }
@@ -292,20 +276,12 @@ public class CraftingTreeNode {
         }
 
         addContainerItems(what, requestedAmount, containerItems);
-        if (this.parentInput != null) {
-            var containerItem = this.parentInput.getRemainingKey(what);
-            if (containerItem != null) {
-                recorder.recordContainerItem(containerItem, requestedAmount);
-            }
-        }
 
         /*
          * 2) EMITABLE ITEMS
          */
         if (this.canEmit) {
             inv.emitItems(this.what, getTotalRequestedItems(requestedAmount));
-            var result = recorder.build(snapshot, inv, this.job, requestedAmount);
-            this.job.putMemoResult(memoKey, result);
             return;
         }
 
@@ -323,16 +299,12 @@ public class CraftingTreeNode {
                 }
             }
             if (totalRequestedItems <= 0) {
-                var result = recorder.build(snapshot, inv, this.job, requestedAmount);
-                this.job.putMemoResult(memoKey, result);
                 return;
             }
         }
 
         if (totalRequestedItems > 0 && this.job.canUseMissingItems() && !this.nodes.isEmpty()) {
             requestMissingBranches(inv, totalRequestedItems);
-            var result = recorder.build(snapshot, inv, this.job, requestedAmount);
-            this.job.putMemoResult(memoKey, result);
             return;
         }
 
@@ -342,17 +314,6 @@ public class CraftingTreeNode {
             } else {
                 throw new CraftBranchFailure(this.what, totalRequestedItems);
             }
-        }
-
-        var result = recorder.build(snapshot, inv, this.job, requestedAmount);
-        this.job.putMemoResult(memoKey, result);
-
-        if (primaryPattern != null && requestedAmount > 0) {
-            long craftTimes = divideCeil(getTotalRequestedItems(requestedAmount),
-                primaryPattern.getPrimaryOutput().amount());
-            var bundle = result.toBundle(craftTimes);
-            var bundleKey = new ImprovedCraftingCalculation.BundleKey(this.what, primaryPattern);
-            this.job.putBundle(bundleKey, bundle);
         }
     }
 
@@ -380,7 +341,7 @@ public class CraftingTreeNode {
         var recursiveBatch = this.job.getRecursivePatternBatch(pro.details, this.what);
 
         while (totalRequestedItems > 0) {
-            long times = getRequestedPatternTimes(pro, totalRequestedItems, craftedPerPattern, recursiveBatch);
+            long times = getRequestedPatternTimes(inv, pro, totalRequestedItems, craftedPerPattern, recursiveBatch);
             if (this.job.isPerformanceTrackingEnabled()) {
                 this.job.runTimedCrafting("request-missing-branch " + this.what, () -> pro.request(inv, times));
             } else {
@@ -390,7 +351,8 @@ public class CraftingTreeNode {
 
             // by now we have succeeded, as request throws an exception in case of failure
             // check how much was actually produced
-            var available = extractCraftedBranchOutput(inv, totalRequestedItems);
+            var available = extractCraftedBranchOutput(inv, pro.batchesAssemblerStates()
+                ? Math.min(totalRequestedItems, pro.producedForRequest(times)) : totalRequestedItems);
             if (available != 0) {
                 totalRequestedItems -= available;
 
@@ -432,7 +394,7 @@ public class CraftingTreeNode {
         var craftedPerPattern = getEffectiveOutputCount(pro);
         while (totalRequestedItems > 0) {
             var recursiveBatch = this.job.getRecursivePatternBatch(pro.details, this.what);
-            long requestedTimes = getRequestedPatternTimes(pro, totalRequestedItems, craftedPerPattern, recursiveBatch);
+            long requestedTimes = getRequestedPatternTimes(inv, pro, totalRequestedItems, craftedPerPattern, recursiveBatch);
             long times;
             if (this.job.isPerformanceTrackingEnabled()) {
                 times = this.job.timed("max-craftable " + this.what,
@@ -477,9 +439,10 @@ public class CraftingTreeNode {
                     this.job.popMissingSuppression();
                 }
 
-                available = extractCraftedBranchOutput(child, totalRequestedItems);
+                available = extractCraftedBranchOutput(child, pro.batchesAssemblerStates()
+                    ? Math.min(totalRequestedItems, pro.producedForRequest(times)) : totalRequestedItems);
                 if (craftedPerPattern > 0) {
-                    available = Math.min(available, LongMath.saturatedMultiply(craftedPerPattern, times));
+                    available = Math.min(available, KeyAmounts.multiply(this.what, craftedPerPattern, times));
                 }
                 if (available > 0) {
                     child.applyDiff(inv);
@@ -495,7 +458,7 @@ public class CraftingTreeNode {
 
             totalRequestedItems -= available;
 
-            if (!pro.limitsQuantity()) {
+            if (!pro.limitsQuantity() && !pro.batchesAssemblerStates()) {
                 return totalRequestedItems;
             }
         }
@@ -508,7 +471,7 @@ public class CraftingTreeNode {
         if (outputList != null && this.parentInput != null) {
             var containerItem = parentInput.getRemainingKey(template);
             if (containerItem != null) {
-                outputList.add(containerItem, multiplier);
+                KeyAmounts.addTo(outputList, containerItem, multiplier);
             }
         }
     }
@@ -525,7 +488,7 @@ public class CraftingTreeNode {
                 long extracted = CraftingCpuTemplates.extractTemplates(inv, template, maxAmount - available);
                 available = LongMath.saturatedAdd(available, extracted);
                 this.job.addIntermediateFinalOutputInput(template.key(),
-                    LongMath.saturatedMultiply(extracted, template.amount()));
+                    KeyAmounts.multiply(template.key(), extracted, template.amount()));
                 if (available >= maxAmount) {
                     return maxAmount;
                 }
@@ -566,6 +529,7 @@ public class CraftingTreeNode {
         }
 
         if (this.canEmit) {
+            inv.emitItems(what, getTotalRequestedItems(maxAmount - available));
             return maxAmount;
         }
 
@@ -578,7 +542,7 @@ public class CraftingTreeNode {
             }
             long craftedPerPattern = getEffectiveOutputCount(pro);
             var recursiveBatch = this.job.getRecursivePatternBatch(pro.details, this.what);
-            long requestedTimes = getRequestedPatternTimes(pro, totalRequestedItems, craftedPerPattern, recursiveBatch);
+            long requestedTimes = getRequestedPatternTimes(inv, pro, totalRequestedItems, craftedPerPattern, recursiveBatch);
             long times;
             if (this.job.isPerformanceTrackingEnabled()) {
                 times = this.job.timed("max-craftable-for-input " + this.what,
@@ -618,7 +582,8 @@ public class CraftingTreeNode {
                     this.job.popMissingSuppression();
                 }
             }
-            long produced = extractCraftedBranchOutput(inv, totalRequestedItems);
+            long produced = extractCraftedBranchOutput(inv, pro.batchesAssemblerStates()
+                ? Math.min(totalRequestedItems, pro.producedForRequest(times)) : totalRequestedItems);
             if (produced > 0) {
                 totalRequestedItems -= produced;
                 available = LongMath.saturatedAdd(available, produced / this.amount);
@@ -662,6 +627,7 @@ public class CraftingTreeNode {
         if (usesFinalOutputAsIntermediateInput(pro)) {
             return pro.getOutputCount(this.what);
         }
+        if (pro.hasReturnedPrimaryOutput(this.what)) return pro.getEffectiveOutputCount(this.what);
         long recursiveNetOutput = this.job.getCycleNetOutput(this.what);
         if (recursiveNetOutput > 0) {
             return recursiveNetOutput;
@@ -682,14 +648,14 @@ public class CraftingTreeNode {
     }
 
     private long extractPseudoTemplates(CraftingSimulationState inv, InputTemplate template, long multiplier) {
-        long maxTotal = LongMath.saturatedMultiply(template.amount(), multiplier);
+        long maxTotal = KeyAmounts.multiply(template.key(), template.amount(), multiplier);
         long extracted = inv.extractPseudo(template.key(), maxTotal, Actionable.SIMULATE);
         if (extracted == 0) {
             return 0;
         }
 
         multiplier = extracted / template.amount();
-        maxTotal = LongMath.saturatedMultiply(template.amount(), multiplier);
+        maxTotal = KeyAmounts.multiply(template.key(), template.amount(), multiplier);
         if (maxTotal == 0) {
             return 0;
         }
@@ -701,17 +667,40 @@ public class CraftingTreeNode {
         return multiplier;
     }
 
-    private long getRequestedPatternTimes(CraftingTreeProcess pro, long totalRequestedItems, long craftedPerPattern,
+    private long getRequestedPatternTimes(CraftingSimulationState inventory, CraftingTreeProcess pro,
+                                          long totalRequestedItems, long craftedPerPattern,
                                           ImprovedCraftingCalculation.RecursivePatternBatch recursiveBatch) {
+        long times;
         if (pro.limitsQuantity()) {
-            return 1;
+            times = 1;
+        } else if (usesFinalOutputAsIntermediateInput(pro)) {
+            times = divideCeil(totalRequestedItems, craftedPerPattern);
+        } else {
+            boolean returnedAsOutput = pro.hasReturnedPrimaryOutput(this.what);
+            long netOutput = !returnedAsOutput && recursiveBatch.netOutput() > 0
+                ? recursiveBatch.netOutput() : craftedPerPattern;
+            long rootTimes = returnedAsOutput ? 1 : Math.max(1, recursiveBatch.rootTimes());
+            times = KeyAmounts.multiply(this.what, divideCeil(totalRequestedItems, netOutput), rootTimes);
         }
-        if (usesFinalOutputAsIntermediateInput(pro)) {
-            return divideCeil(totalRequestedItems, craftedPerPattern);
-        }
-        long netOutput = recursiveBatch.netOutput() > 0 ? recursiveBatch.netOutput() : craftedPerPattern;
-        long rootTimes = Math.max(1, recursiveBatch.rootTimes());
-        return LongMath.saturatedMultiply(divideCeil(totalRequestedItems, netOutput), rootTimes);
+        return pro.getTimesRequiredForSiblingRemainders(this, inventory, totalRequestedItems, times);
+    }
+
+    CraftingTreeProcess getParentProcess() {
+        return remainderRequestOwner != null ? remainderRequestOwner : parent;
+    }
+
+    int getParentSlot() {
+        return remainderRequestSlot;
+    }
+
+    boolean remainderRequestIncludesSiblingInputs() {
+        return remainderRequestIncludesSiblingInputs;
+    }
+
+    void setRemainderRequestContext(CraftingTreeProcess owner, int slot, boolean includesSiblingInputs) {
+        remainderRequestOwner = owner;
+        remainderRequestSlot = slot;
+        remainderRequestIncludesSiblingInputs = includesSiblingInputs;
     }
 
     int getDepth() {
@@ -858,308 +847,11 @@ public class CraftingTreeNode {
     }
 
     private long getTotalRequestedItems(long requestedAmount) {
-        return LongMath.saturatedMultiply(requestedAmount, this.amount);
+        return KeyAmounts.multiply(this.what, requestedAmount, this.amount);
     }
 
     private boolean isTopLevelRequestedOutput() {
         return this.parent == null && this.parentInput == null && this.what.equals(this.job.getOutput());
     }
 
-    private void applyMemoResult(ImprovedCraftingCalculation.MemoResult cached, CraftingSimulationState inv,
-                                 @Nullable KeyCounter containerItems, long requestedAmount) throws CraftBranchFailure {
-        long multiplier = 1;
-        if (cached.baseTimes > 0) {
-            multiplier = divideCeil(requestedAmount, cached.baseTimes);
-        }
-
-        for (var entry : cached.insertedItems) {
-            inv.insert(entry.getKey(), entry.getLongValue() * multiplier, Actionable.MODULATE);
-        }
-
-        for (var entry : cached.emittedItems) {
-            inv.emitItems(entry.getKey(), entry.getLongValue() * multiplier);
-        }
-
-        for (var entry : cached.pseudoItems) {
-            inv.insertPseudo(entry.getKey(), entry.getLongValue() * multiplier, Actionable.MODULATE);
-        }
-
-        for (var entry : cached.missingItems) {
-            this.job.addMissing(entry.getKey(), entry.getLongValue() * multiplier);
-        }
-
-        if (cached.intermediateFinalOutputAmount > 0) {
-            this.job.addIntermediateFinalOutput(cached.intermediateFinalOutputAmount * multiplier);
-        }
-
-        var scaledRecursiveMissingSeeds = new KeyCounter();
-        for (var entry : cached.recursiveMissingSeeds) {
-            scaledRecursiveMissingSeeds.add(entry.getKey(), entry.getLongValue() * multiplier);
-        }
-        var scaledClearedSeeds = new KeyCounter();
-        for (var entry : cached.clearedRecursiveMissingSeeds) {
-            scaledClearedSeeds.add(entry.getKey(), entry.getLongValue() * multiplier);
-        }
-        this.job.applyRecursiveMissingSeedPreview(scaledClearedSeeds, scaledRecursiveMissingSeeds);
-
-        this.job.addRealSeededRecursiveRequests(cached.realSeededRecursiveRequests);
-        this.job.addRealRecursiveSeeds(cached.realRecursiveSeeds);
-        this.job.addRealSeededRecursiveKeys(cached.realSeededRecursiveKeys);
-
-        var scaledDisplayRequests = new Reference2LongOpenHashMap<CraftingTreeNode>();
-        for (var entry : cached.recursiveDisplayRequestsDelta.reference2LongEntrySet()) {
-            scaledDisplayRequests.put(entry.getKey(), entry.getLongValue() * multiplier);
-        }
-        this.job.addRecursiveDisplayRequests(scaledDisplayRequests);
-
-        for (var entry : cached.extracted) {
-            long amount = entry.getLongValue() * multiplier;
-            long extracted = inv.extract(entry.getKey(), amount, Actionable.MODULATE);
-            if (extracted < amount) {
-                throw new CraftBranchFailure(entry.getKey(), amount - extracted);
-            }
-        }
-
-        for (var entry : cached.patternTimes.reference2LongEntrySet()) {
-            inv.addCrafting(entry.getKey(), entry.getLongValue() * multiplier);
-        }
-
-        inv.addBytes(cached.bytes * multiplier);
-
-        if (containerItems != null) {
-            for (var entry : cached.containerItems) {
-                containerItems.add(entry.getKey(), entry.getLongValue() * multiplier);
-            }
-        }
-    }
-
-    private void applyBundle(ImprovedCraftingCalculation.Bundle bundle, CraftingSimulationState inv,
-                             @Nullable KeyCounter containerItems) throws CraftBranchFailure {
-        for (var entry : bundle.insertedItems) {
-            inv.insert(entry.getKey(), entry.getLongValue(), Actionable.MODULATE);
-        }
-
-        for (var entry : bundle.emittedItems) {
-            inv.emitItems(entry.getKey(), entry.getLongValue());
-        }
-
-        for (var entry : bundle.pseudoItems) {
-            inv.insertPseudo(entry.getKey(), entry.getLongValue(), Actionable.MODULATE);
-        }
-
-        for (var entry : bundle.missingItems) {
-            this.job.addMissing(entry.getKey(), entry.getLongValue());
-        }
-
-        if (bundle.intermediateFinalOutputAmount > 0) {
-            this.job.addIntermediateFinalOutput(bundle.intermediateFinalOutputAmount);
-        }
-        this.job.applyRecursiveMissingSeedPreview(
-            bundle.clearedRecursiveMissingSeeds, bundle.recursiveMissingSeeds);
-        this.job.addRealSeededRecursiveRequests(bundle.realSeededRecursiveRequests);
-        this.job.addRealRecursiveSeeds(bundle.realRecursiveSeeds);
-        this.job.addRealSeededRecursiveKeys(bundle.realSeededRecursiveKeys);
-        this.job.addRecursiveDisplayRequests(bundle.recursiveDisplayRequestsDelta);
-
-        for (var entry : bundle.extracted) {
-            long amount = entry.getLongValue();
-            long extracted = inv.extract(entry.getKey(), amount, Actionable.MODULATE);
-            if (extracted < amount) {
-                throw new CraftBranchFailure(entry.getKey(), amount - extracted);
-            }
-        }
-
-        for (var entry : bundle.patternTimes.reference2LongEntrySet()) {
-            inv.addCrafting(entry.getKey(), entry.getLongValue());
-        }
-
-        inv.addBytes(bundle.bytes);
-
-        if (containerItems != null) {
-            for (var entry : bundle.containerItems) {
-                containerItems.add(entry.getKey(), entry.getLongValue());
-            }
-        }
-    }
-
-    private static final class MemoRecorder {
-        private final KeyCounter containerItems = new KeyCounter();
-
-        void recordContainerItem(AEKey key, long amount) {
-            containerItems.add(key, amount);
-        }
-
-        ImprovedCraftingCalculation.MemoResult build(MemoSnapshot snapshot,
-                                                     CraftingSimulationState inv,
-                                                     ImprovedCraftingCalculation job,
-                                                     long requestedAmount) {
-            var result = new ImprovedCraftingCalculation.MemoResult();
-            result.baseTimes = requestedAmount;
-
-            for (var entry : containerItems) {
-                result.recordContainerItem(entry.getKey(), entry.getLongValue());
-            }
-
-            for (var entry : inv.getExtractedItems()) {
-                long before = snapshot.snapshotExtracted.get(entry.getKey());
-                long delta = entry.getLongValue() - before;
-                if (delta > 0) {
-                    result.recordExtraction(entry.getKey(), delta);
-                }
-            }
-
-            for (var entry : inv.getCrafts().object2LongEntrySet()) {
-                long before = snapshot.snapshotCrafts.getLong(entry.getKey());
-                long delta = entry.getLongValue() - before;
-                if (delta > 0) {
-                    result.recordPattern(entry.getKey(), delta);
-                }
-            }
-
-            double deltaBytes = inv.getBytes() - snapshot.snapshotBytes;
-            if (deltaBytes > 0) {
-                result.bytes = deltaBytes;
-            }
-
-            for (var entry : inv.getEmittedItems()) {
-                long before = snapshot.snapshotEmitted.get(entry.getKey());
-                long delta = entry.getLongValue() - before;
-                if (delta > 0) {
-                    result.recordEmitted(entry.getKey(), delta);
-                }
-            }
-
-            for (var entry : inv.getPseudoItems()) {
-                long before = snapshot.snapshotPseudo.get(entry.getKey());
-                long delta = entry.getLongValue() - before;
-                if (delta > 0) {
-                    result.recordPseudo(entry.getKey(), delta);
-                }
-            }
-
-            for (var entry : inv.getModifiableCache()) {
-                long before = snapshot.snapshotModifiable.get(entry.getKey());
-                long delta = entry.getLongValue() - before;
-                if (delta > 0) {
-                    result.recordInserted(entry.getKey(), delta);
-                }
-            }
-
-            for (var entry : job.getMissingItems()) {
-                long before = snapshot.snapshotMissing.get(entry.getKey());
-                long delta = entry.getLongValue() - before;
-                if (delta > 0) {
-                    result.recordMissing(entry.getKey(), delta);
-                }
-            }
-
-            long intermediateDelta = job.getIntermediateFinalOutputMarker() - snapshot.snapshotIntermediateFinalOutput;
-            if (intermediateDelta > 0) {
-                result.recordIntermediateFinalOutput(intermediateDelta);
-            }
-
-            var recursiveMissingSeedsDelta = new KeyCounter();
-            for (var entry : job.getRecursiveMissingSeedsMarker()) {
-                long before = snapshot.snapshotRecursiveMissingSeeds.get(entry.getKey());
-                long delta = entry.getLongValue() - before;
-                if (delta > 0) {
-                    recursiveMissingSeedsDelta.add(entry.getKey(), delta);
-                }
-            }
-            result.recordRecursiveMissingSeeds(recursiveMissingSeedsDelta);
-
-            var clearedDelta = new KeyCounter();
-            for (var entry : snapshot.snapshotRecursiveMissingSeeds) {
-                long current = job.getRecursiveMissingSeedsMarker().get(entry.getKey());
-                long cleared = entry.getLongValue() - current;
-                if (cleared > 0) {
-                    clearedDelta.add(entry.getKey(), cleared);
-                }
-            }
-            result.recordClearedRecursiveMissingSeeds(clearedDelta);
-
-            var newRealSeededRequests = new ObjectOpenHashSet<AEKey>();
-            for (var key : job.getRealSeededRecursiveRequestsMarker()) {
-                if (!snapshot.snapshotRealSeededRecursiveRequests.contains(key)) {
-                    newRealSeededRequests.add(key);
-                }
-            }
-            result.recordRealSeededRecursiveRequests(newRealSeededRequests);
-
-            var newRealRecursiveSeeds = new ObjectOpenHashSet<AEKey>();
-            for (var key : job.getRealRecursiveSeedsMarker()) {
-                if (!snapshot.snapshotRealRecursiveSeeds.contains(key)) {
-                    newRealRecursiveSeeds.add(key);
-                }
-            }
-            result.recordRealRecursiveSeeds(newRealRecursiveSeeds);
-
-            var newRealSeededKeys = new ObjectOpenHashSet<AEKey>();
-            for (var key : job.getRealSeededRecursiveKeysMarker()) {
-                if (!snapshot.snapshotRealSeededRecursiveKeys.contains(key)) {
-                    newRealSeededKeys.add(key);
-                }
-            }
-            result.recordRealSeededRecursiveKeys(newRealSeededKeys);
-
-            var recursiveDisplayDelta = new Reference2LongOpenHashMap<CraftingTreeNode>();
-            for (var entry : job.getRecursiveDisplayRequestsMarker().reference2LongEntrySet()) {
-                long before = snapshot.snapshotRecursiveDisplayRequests.getLong(entry.getKey());
-                long delta = entry.getLongValue() - before;
-                if (delta > 0) {
-                    recursiveDisplayDelta.put(entry.getKey(), delta);
-                }
-            }
-            result.recordRecursiveDisplayRequests(recursiveDisplayDelta);
-
-            return result;
-        }
-    }
-
-    private record MemoSnapshot(KeyCounter snapshotExtracted,
-                                Reference2LongOpenHashMap<IPatternDetails> snapshotCrafts,
-                                double snapshotBytes,
-                                KeyCounter snapshotEmitted,
-                                KeyCounter snapshotPseudo,
-                                KeyCounter snapshotModifiable,
-                                KeyCounter snapshotMissing,
-                                long snapshotIntermediateFinalOutput,
-                                KeyCounter snapshotRecursiveMissingSeeds,
-                                ObjectOpenHashSet<AEKey> snapshotRealSeededRecursiveRequests,
-                                ObjectOpenHashSet<AEKey> snapshotRealRecursiveSeeds,
-                                ObjectOpenHashSet<AEKey> snapshotRealSeededRecursiveKeys,
-                                Reference2LongOpenHashMap<CraftingTreeNode> snapshotRecursiveDisplayRequests) {
-
-        static MemoSnapshot capture(CraftingSimulationState inv, ImprovedCraftingCalculation job) {
-            var snapshotExtracted = new KeyCounter();
-            snapshotExtracted.addAll(inv.getExtractedItems());
-            var snapshotCrafts = new Reference2LongOpenHashMap<IPatternDetails>();
-            snapshotCrafts.putAll(inv.getCrafts());
-            double snapshotBytes = inv.getBytes();
-
-            var snapshotEmitted = new KeyCounter();
-            snapshotEmitted.addAll(inv.getEmittedItems());
-            var snapshotPseudo = new KeyCounter();
-            snapshotPseudo.addAll(inv.getPseudoItems());
-            var snapshotModifiable = new KeyCounter();
-            snapshotModifiable.addAll(inv.getModifiableCache());
-            var snapshotMissing = new KeyCounter();
-            snapshotMissing.addAll(job.getMissingItems());
-
-            long snapshotIntermediateFinalOutput = job.getIntermediateFinalOutputMarker();
-            var snapshotRecursiveMissingSeeds = new KeyCounter();
-            snapshotRecursiveMissingSeeds.addAll(job.getRecursiveMissingSeedsMarker());
-            var snapshotRealSeededRecursiveRequests = new ObjectOpenHashSet<>(job.getRealSeededRecursiveRequestsMarker());
-            var snapshotRealRecursiveSeeds = new ObjectOpenHashSet<>(job.getRealRecursiveSeedsMarker());
-            var snapshotRealSeededRecursiveKeys = new ObjectOpenHashSet<>(job.getRealSeededRecursiveKeysMarker());
-            var snapshotRecursiveDisplayRequests = new Reference2LongOpenHashMap<CraftingTreeNode>();
-            snapshotRecursiveDisplayRequests.putAll(job.getRecursiveDisplayRequestsMarker());
-
-            return new MemoSnapshot(snapshotExtracted, snapshotCrafts, snapshotBytes,
-                snapshotEmitted, snapshotPseudo, snapshotModifiable, snapshotMissing,
-                snapshotIntermediateFinalOutput, snapshotRecursiveMissingSeeds,
-                snapshotRealSeededRecursiveRequests, snapshotRealRecursiveSeeds,
-                snapshotRealSeededRecursiveKeys, snapshotRecursiveDisplayRequests);
-        }
-    }
 }
