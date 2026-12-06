@@ -1,24 +1,27 @@
 package com.ae2cpi.crafting;
 
+import appeng.api.crafting.IPatternDetails;
+import appeng.api.stacks.AEKey;
+import appeng.api.stacks.KeyCounter;
+import appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern;
 import com.ae2cpi.crafting.graph.CraftingGraphDisplaySnapshot;
-import com.ae2cpi.crafting.graph.CraftingGraphDisplaySource;
+import com.ae2cpi.crafting.graph.LocalDisplayFragment;
+import com.ae2cpi.util.ListTraversal;
+import it.unimi.dsi.fastutil.objects.Object2LongMaps;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.Optional;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Supplier;
-import com.ae2cpi.crafting.graph.LocalDisplayFragment;
-import appeng.api.stacks.KeyCounter;
-import appeng.api.stacks.AEKey;
-import appeng.api.crafting.IPatternDetails;
+import java.util.Optional;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 /**
  * Replays display metadata only when a caller requests it.
@@ -26,15 +29,16 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class CraftingPlanDisplay {
     static CraftingPlanDisplay repaired(CraftingPlan plan, ImprovedCraftingCalculation calculation,
                                         CraftingAttemptMetrics metrics) {
-        var display = new CraftingPlanDisplay((CraftingMetadataReplayContext) null, metrics);
+        var display = new CraftingPlanDisplay(null, metrics);
         var machines = calculation.frozenMachineInfo();
-        var pseudoPatterns = plan.patternTimes().keySet().stream().filter(calculation::isPseudo)
-            .collect(java.util.stream.Collectors.toUnmodifiableSet());
+        var pseudoPatterns = new ObjectOpenHashSet<IPatternDetails>();
+        for (var pattern : plan.patternTimes().keySet()) if (calculation.isPseudo(pattern)) pseudoPatterns.add(pattern);
         display.repairedSnapshot = () -> {
             var missing = new KeyCounter();
-            missing.addAll(plan.missingItems());
-            var processes = new ArrayList<LocalDisplayFragment.Process>();
-            for (var entry : plan.patternTimes().object2LongEntrySet()) {
+            KeyCounterOps.addAll(missing, plan.missingItems());
+            var processes = new ObjectArrayList<LocalDisplayFragment.Process>();
+            for (var entryIterator2 = Object2LongMaps.fastIterator(plan.patternTimes()); entryIterator2.hasNext(); ) {
+                var entry = entryIterator2.next();
                 var pattern = entry.getKey();
                 var consumed = plan.inputAllocations().get(pattern);
                 if (consumed == null) {
@@ -47,8 +51,9 @@ public final class CraftingPlanDisplay {
                             KeyAmounts.multiply(key, input.getMultiplier(), entry.getLongValue())));
                     }
                 }
-                var inputs = new ArrayList<LocalDisplayFragment>();
-                for (var input : consumed) {
+                var inputs = new ObjectArrayList<LocalDisplayFragment>();
+                for (var inputIterator = KeyCounterOps.fastIterator(consumed); inputIterator.hasNext(); ) {
+                    var input = inputIterator.next();
                     long amount = pseudoPatterns.contains(pattern) ? input.getLongValue()
                         : displayInputAmount(pattern, input.getKey(), input.getLongValue(), entry.getLongValue());
                     long lacking = Math.min(amount, missing.get(input.getKey()));
@@ -58,8 +63,9 @@ public final class CraftingPlanDisplay {
                 processes.add(new LocalDisplayFragment.Process(entry.getLongValue(), pattern,
                     List.of(), Map.of(), inputs));
             }
-            var unresolved = new ArrayList<LocalDisplayFragment>();
-            for (var entry : missing) {
+            var unresolved = new ObjectArrayList<LocalDisplayFragment>();
+            for (var entryIterator = KeyCounterOps.fastIterator(missing); entryIterator.hasNext(); ) {
+                var entry = entryIterator.next();
                 if (entry.getLongValue() > 0 && !entry.getKey().equals(plan.finalOutput().what())) {
                     unresolved.add(new LocalDisplayFragment(entry.getKey(), entry.getLongValue(), entry.getLongValue(), List.of()));
                 }
@@ -73,7 +79,7 @@ public final class CraftingPlanDisplay {
     }
 
     private static long displayInputAmount(IPatternDetails pattern, AEKey key, long consumed, long times) {
-        if (pattern instanceof appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern) return consumed;
+        if (pattern instanceof IMolecularAssemblerSupportedPattern) return consumed;
         IPatternDetails.IInput precise = null;
         for (var input : pattern.getInputs()) {
             for (var candidate : input.getPossibleInputs()) {
@@ -84,7 +90,12 @@ public final class CraftingPlanDisplay {
         }
         if (precise == null) return consumed;
         long returned = 0;
-        for (var output : pattern.getOutputs()) if (output.what().equals(key)) returned = KeyAmounts.add(key, returned, output.amount());
+        var outputList = ListTraversal.randomAccess(pattern.getOutputs());
+        Object[] outputElements = ListTraversal.elements(outputList);
+        for (int outputIndex = 0, outputCount = outputList.size(); outputIndex < outputCount; outputIndex++) {
+            var output = ListTraversal.get(outputList, outputElements, outputIndex);
+            if (output.what().equals(key)) returned = KeyAmounts.add(key, returned, output.amount());
+        }
         if (key.equals(precise.getRemainingKey(key))) returned = KeyAmounts.add(key, returned, precise.getMultiplier());
         if (returned == 0) return consumed;
         long perCraft = KeyAmounts.multiply(key, precise.getPossibleInputs()[0].amount(), precise.getMultiplier());
@@ -153,13 +164,13 @@ public final class CraftingPlanDisplay {
             } else if (builder != null) {
                 graph = Optional.of(builder.buildSource().materialize());
             } else {
-                    var calculation = context.createCalculation();
-                    builder = calculation.replayDisplay();
-                    if (builder == null) {
-                        graph = Optional.empty();
-                    } else {
-                        graph = Optional.of(builder.buildSource(calculation::getMachineInfo).materialize());
-                    }
+                var calculation = context.createCalculation();
+                builder = calculation.replayDisplay();
+                if (builder == null) {
+                    graph = Optional.empty();
+                } else {
+                    graph = Optional.of(builder.buildSource(calculation::getMachineInfo).materialize());
+                }
 
             }
             attemptMetrics.recordDisplayMaterialization(System.nanoTime() - start);

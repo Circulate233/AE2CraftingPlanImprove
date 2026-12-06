@@ -5,6 +5,7 @@ import appeng.api.stacks.AEKey;
 import appeng.api.stacks.KeyCounter;
 import com.ae2cpi.crafting.graph.CraftingGraph;
 import com.ae2cpi.crafting.inv.NetworkCraftingSimulationState;
+import com.ae2cpi.util.ListTraversal;
 
 public final class NetworkCraftingSnapshotSelector {
     private NetworkCraftingSnapshotSelector() {
@@ -17,8 +18,12 @@ public final class NetworkCraftingSnapshotSelector {
 
         CraftingGraph graph = CraftingServiceExtensionRegistry.state(grid).snapshotGraph(output,
             CraftingServiceRevision.current(grid.getCraftingService()), CraftingCompatibilityRegistry.revision());
-        if (graph == null || graph.requiresLegacyFallback() || graph.hasAlternatives()) {
-            return new Selection(cachedInventory, false);
+        if (graph == null || graph.hasAlternatives()) return new Selection(cachedInventory, false);
+        var nodeList = ListTraversal.randomAccess(graph.getAllNodes());
+        Object[] nodeElements = ListTraversal.elements(nodeList);
+        for (int nodeIndex = 0, nodeCount = nodeList.size(); nodeIndex < nodeCount; nodeIndex++) {
+            var node = ListTraversal.get(nodeList, nodeElements, nodeIndex);
+            if (node.isLocalUnit()) return new Selection(cachedInventory, false);
         }
 
         // Native graph edges name exact keys. A legacy tree can visit substitutes and

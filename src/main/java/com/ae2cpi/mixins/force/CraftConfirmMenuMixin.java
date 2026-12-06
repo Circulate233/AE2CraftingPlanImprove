@@ -1,7 +1,6 @@
 package com.ae2cpi.mixins.force;
 
 import appeng.api.networking.IGrid;
-import com.ae2cpi.force.ForceCraftingPlanView;
 import appeng.api.networking.crafting.CalculationStrategy;
 import appeng.api.networking.crafting.ICraftingCPU;
 import appeng.api.networking.crafting.ICraftingPlan;
@@ -13,15 +12,17 @@ import appeng.crafting.execution.CraftingSubmitResult;
 import appeng.helpers.ICraftingGridMenu;
 import appeng.me.cluster.implementations.CraftingCPUCluster;
 import appeng.menu.AEBaseMenu;
-import appeng.menu.me.crafting.CraftConfirmMenu;
 import appeng.menu.guisync.GuiSync;
+import appeng.menu.me.crafting.CraftConfirmMenu;
 import com.ae2cpi.crafting.CraftingCalculationFailure;
 import com.ae2cpi.crafting.TemporaryPseudoCraftingProvider;
 import com.ae2cpi.force.ForceCraftConfirmMenu;
 import com.ae2cpi.force.ForceCraftingCpuCluster;
+import com.ae2cpi.force.ForceCraftingPlanView;
 import com.ae2cpi.force.ForceCraftingService;
 import com.ae2cpi.temporary.TemporaryPseudoCraftConfirmMenu;
 import com.ae2cpi.temporary.TemporaryPseudoCraftingRequester;
+import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.server.level.ServerPlayer;
@@ -40,7 +41,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import java.util.List;
-import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
@@ -63,7 +63,7 @@ public abstract class CraftConfirmMenuMixin extends AEBaseMenu implements ForceC
     @GuiSync(20)
     public boolean ae2cpi$mergeAvailable;
     @Unique
-    private final Map<ICraftingCPU, Boolean> ae2cpi$cachedMergeableCpus = new IdentityHashMap<>();
+    private final Map<ICraftingCPU, Boolean> ae2cpi$cachedMergeableCpus = new Reference2ObjectOpenHashMap<>();
     @Unique
     private ICraftingPlan ae2cpi$cachedMergeResult;
     @Unique

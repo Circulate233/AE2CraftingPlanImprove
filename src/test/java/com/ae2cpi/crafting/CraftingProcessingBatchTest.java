@@ -1,14 +1,21 @@
 package com.ae2cpi.crafting;
 
 import appeng.api.stacks.GenericStack;
+import com.ae2cpi.util.ListTraversal;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
-import static com.ae2cpi.crafting.RecursiveCycleTest.*;
-import static org.junit.jupiter.api.Assertions.*;
+import static com.ae2cpi.crafting.RecursiveCycleTest.calculation;
+import static com.ae2cpi.crafting.RecursiveCycleTest.key;
+import static com.ae2cpi.crafting.RecursiveCycleTest.pattern;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.when;
 
 final class CraftingProcessingBatchTest {
@@ -31,13 +38,19 @@ final class CraftingProcessingBatchTest {
         var makeBricks = pattern(List.of(new GenericStack(stone, 4)), List.of(new GenericStack(brick, 5)));
         var makeStone = pattern(List.of(new GenericStack(brick, 1)), List.of(new GenericStack(stone, 2)));
         var recipes = Map.of(stone, List.of(makeStone), brick, List.of(makeBricks));
-        for (var stock : List.of(Map.of(stone, 4L), Map.of(brick, 2L))) {
+        var stockList = ListTraversal.randomAccess(List.of(Map.of(stone, 4L), Map.of(brick, 2L)));
+        Object[] stockElements = ListTraversal.elements(stockList);
+        for (int stockIndex = 0, stockCount = stockList.size(); stockIndex < stockCount; stockIndex++) {
+            var stock = ListTraversal.get(stockList, stockElements, stockIndex);
             var calc = calculation(stone, 100, recipes, stock, 0);
             var plan = calc.repairPlan(calc.runCraftAttempt(100, 100));
             assertTrue(plan.missingItems().isEmpty(), () -> "missing seed: " + plan.missingItems().size());
             assertTrue(plan.patternTimes().getLong(makeStone) > plan.patternTimes().getLong(makeBricks));
             assertTrue(CraftingCpuReplay.runs(plan, calc));
-            for (var used : plan.usedItems()) assertTrue(used.getLongValue() <= stock.getOrDefault(used.getKey(), 0L));
+            for (var usedIterator = KeyCounterOps.fastIterator(plan.usedItems()); usedIterator.hasNext(); ) {
+                var used = usedIterator.next();
+                assertTrue(used.getLongValue() <= stock.getOrDefault(used.getKey(), 0L));
+            }
         }
     }
 
@@ -68,22 +81,28 @@ final class CraftingProcessingBatchTest {
     @Test
     void partialAndGrowingCatalystsUseExactItemsAcrossEncodedUnitBoundaries() {
         assertTimeoutPreemptively(Duration.ofSeconds(15), () -> {
-            for (long returned : List.of(3L, 4L, 5L)) {
+            var returnedList = ListTraversal.randomAccess(List.of(3L, 4L, 5L));
+            Object[] returnedElements = ListTraversal.elements(returnedList);
+            for (int returnedIndex = 0, returnedCount = returnedList.size(); returnedIndex < returnedCount; returnedIndex++) {
+                long returned = ListTraversal.get(returnedList, returnedElements, returnedIndex);
                 var catalyst = key();
                 var output = key();
                 var recipe = pattern(List.of(new GenericStack(catalyst, 4)),
                     List.of(new GenericStack(output, 1), new GenericStack(catalyst, returned)));
                 long times = 1_000_000;
                 long needed = 4 + Math.max(0, 4 - returned) * (times - 1);
-                for (long stock : List.of(needed, needed - 1)) {
+                var stockList2 = ListTraversal.randomAccess(List.of(needed, needed - 1));
+                Object[] stockElements2 = ListTraversal.elements(stockList2);
+                for (int stockIndex2 = 0, stockCount2 = stockList2.size(); stockIndex2 < stockCount2; stockIndex2++) {
+                    long stock = ListTraversal.get(stockList2, stockElements2, stockIndex2);
                     var calc = calculation(output, times, Map.of(output, List.of(recipe)), Map.of(catalyst, stock), 0);
                     var plan = calc.repairPlan(calc.runCraftAttempt(times, times));
                     assertEquals(stock, plan.usedItems().get(catalyst));
                     assertEquals(needed - stock, plan.missingItems().get(catalyst));
                     assertEquals(times, plan.patternTimes().getLong(recipe));
                     assertTrue(CraftingCpuReplay.runs(plan, calc));
-                    var display = plan.requestMetadata().get(5, java.util.concurrent.TimeUnit.SECONDS)
-                        .graph().orElseThrow().nodes().getFirst().localDisplay();
+                    var display = plan.requestMetadata().get(5, TimeUnit.SECONDS)
+                                      .graph().orElseThrow().nodes().getFirst().localDisplay();
                     assertEquals(needed, display.processes().getFirst().inputs().getFirst().amount(),
                         "the displayed catalyst demand must include only the seed and subsequent net loss");
                 }
@@ -99,7 +118,10 @@ final class CraftingProcessingBatchTest {
         var recipe = pattern(List.of(new GenericStack(item, 1), new GenericStack(fuel, 1)),
             List.of(new GenericStack(item, 2), new GenericStack(byproduct, 1)));
         long times = 1_000_000;
-        for (long seed : List.of(0L, 1L)) {
+        var seedList = ListTraversal.randomAccess(List.of(0L, 1L));
+        Object[] seedElements = ListTraversal.elements(seedList);
+        for (int seedIndex = 0, seedCount = seedList.size(); seedIndex < seedCount; seedIndex++) {
+            long seed = ListTraversal.get(seedList, seedElements, seedIndex);
             var calc = calculation(item, times, Map.of(item, List.of(recipe)), Map.of(item, seed, fuel, times), 0);
             var plan = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> calc.repairPlan(calc.runCraftAttempt(times, times)));
             assertEquals(times, plan.patternTimes().getLong(recipe));

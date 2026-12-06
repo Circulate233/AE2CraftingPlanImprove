@@ -2,8 +2,10 @@ package com.ae2cpi.network;
 
 import appeng.api.stacks.GenericStack;
 import com.ae2cpi.AE2CraftingPlanImprove;
+import com.ae2cpi.util.ListTraversal;
 import io.netty.handler.codec.DecoderException;
 import io.netty.handler.codec.EncoderException;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import net.minecraft.core.NonNullList;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
@@ -13,7 +15,6 @@ import net.minecraft.world.item.ItemStack;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.List;
 
 public record FillTemporaryPseudoCraftingPayload(
@@ -36,7 +37,14 @@ public record FillTemporaryPseudoCraftingPayload(
         if (ingredientTemplates.size() != CRAFTING_GRID_SIZE) {
             throw new IllegalArgumentException("ingredient template count must be " + CRAFTING_GRID_SIZE);
         }
-        ingredientTemplates = NonNullList.copyOf(ingredientTemplates.stream().map(ItemStack::copy).toList());
+        var copiedTemplates = new ObjectArrayList<ItemStack>(ingredientTemplates.size());
+        var templateList = ListTraversal.randomAccess(ingredientTemplates);
+        Object[] templateElements = ListTraversal.elements(templateList);
+        for (int templateIndex = 0, templateCount2 = templateList.size(); templateIndex < templateCount2; templateIndex++) {
+            var template = ListTraversal.get(templateList, templateElements, templateIndex);
+            copiedTemplates.add(template.copy());
+        }
+        ingredientTemplates = NonNullList.copyOf(copiedTemplates);
         missingInputs = StartTemporaryPseudoCraftingPayload.validateAndCopy(
             missingInputs, false, "missingInputs", StartTemporaryPseudoCraftingPayload.MAX_INPUTS);
         outputs = StartTemporaryPseudoCraftingPayload.validateAndCopy(outputs, true, "outputs", MAX_OUTPUTS);
@@ -75,7 +83,7 @@ public record FillTemporaryPseudoCraftingPayload(
         if (size < minimumSize || size > maximumSize) {
             throw new DecoderException(name + " count exceeds limit: " + size);
         }
-        var stacks = new ArrayList<GenericStack>(size);
+        var stacks = new ObjectArrayList<GenericStack>(size);
         for (int i = 0; i < size; i++) {
             var stack = GenericStack.readBuffer(buffer);
             if (stack == null || stack.what() == null || stack.amount() <= 0) {
@@ -95,7 +103,10 @@ public record FillTemporaryPseudoCraftingPayload(
                 buffer.writeResourceLocation(payload.recipeId);
             }
             buffer.writeVarInt(payload.ingredientTemplates.size());
-            for (var template : payload.ingredientTemplates) {
+            var templateList2 = ListTraversal.randomAccess(payload.ingredientTemplates);
+            Object[] templateElements2 = ListTraversal.elements(templateList2);
+            for (int templateIndex2 = 0, templateCount3 = templateList2.size(); templateIndex2 < templateCount3; templateIndex2++) {
+                var template = ListTraversal.get(templateList2, templateElements2, templateIndex2);
                 ItemStack.OPTIONAL_STREAM_CODEC.encode(buffer, template);
             }
             writeStacks(buffer, payload.missingInputs);
@@ -111,7 +122,10 @@ public record FillTemporaryPseudoCraftingPayload(
 
     private static void writeStacks(RegistryFriendlyByteBuf buffer, List<GenericStack> stacks) {
         buffer.writeVarInt(stacks.size());
-        for (var stack : stacks) {
+        var stackList = ListTraversal.randomAccess(stacks);
+        Object[] stackElements = ListTraversal.elements(stackList);
+        for (int stackIndex = 0, stackCount = stackList.size(); stackIndex < stackCount; stackIndex++) {
+            var stack = ListTraversal.get(stackList, stackElements, stackIndex);
             GenericStack.writeBuffer(stack, buffer);
         }
     }

@@ -4,11 +4,13 @@ import appeng.api.crafting.IPatternDetails;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
 import appeng.api.stacks.KeyCounter;
+import com.ae2cpi.util.ListTraversal;
+import com.ae2cpi.util.MapTraversal;
 import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
+import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayDeque;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -16,7 +18,10 @@ import java.util.concurrent.TimeUnit;
 import static com.ae2cpi.crafting.RecursiveCycleTest.calculation;
 import static com.ae2cpi.crafting.RecursiveCycleTest.key;
 import static com.ae2cpi.crafting.RecursiveCycleTest.pattern;
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class CraftingPlanRepairTest {
     @Test
@@ -38,30 +43,51 @@ final class CraftingPlanRepairTest {
         assertEquals(17, extra.intermediateForSubmission(0));
     }
 
-    @Test
-    void competingFiniteConversionsFindTheOnlyViableFirstStep() throws Exception {
-        var a = key();
-        var b = key();
-        var c = key();
-        var result = key();
-        var ab = pattern(List.of(new GenericStack(a, 1), new GenericStack(b, 1)), List.of(new GenericStack(c, 2)));
-        var ac = pattern(List.of(new GenericStack(a, 1), new GenericStack(c, 1)), List.of(new GenericStack(b, 2)));
-        var ba = pattern(List.of(new GenericStack(b, 2)), List.of(new GenericStack(a, 2)));
-        var finish = pattern(List.of(new GenericStack(a, 1), new GenericStack(c, 2)), List.of(new GenericStack(result, 1)));
-        var recipes = Map.of(a, List.of(ba), b, List.of(ac), c, List.of(ab), result, List.of(finish));
-        var stock = Map.of(a, 1L, b, 1L, c, 1L);
-        var calc = calculation(result, 1, recipes, stock, 0);
-        var plan = calc.repairPlan(calc.runGraphBasedAttempt(1));
-        assertTrue(plan.missingItems().isEmpty(), () -> "Missing: " + plan.missingItems());
-        assertEquals(1, plan.finalOutput().amount());
-        for (var used : plan.usedItems()) assertTrue(used.getLongValue() <= stock.getOrDefault(used.getKey(), 0L));
-        assertTrue(reachable(plan), "an independent finite-state search must execute all declared crafts");
-        var display = plan.requestMetadata().get(5, TimeUnit.SECONDS).graph().orElseThrow();
-        assertEquals(1, display.requestedAmount());
-        var impossibleCalc = calculation(result, 2, recipes, stock, 0);
-        var impossible = impossibleCalc.repairPlan(impossibleCalc.runGraphBasedAttempt(2));
-        assertFalse(impossible.missingItems().isEmpty());
-        assertEquals(2, impossible.requestMetadata().get(5, TimeUnit.SECONDS).graph().orElseThrow().requestedAmount());
+    private static boolean reachable(CraftingPlan plan) {
+        var supplied = new Object2LongOpenHashMap<AEKey>();
+        var counterList = ListTraversal.randomAccess(List.of(plan.usedItems(), plan.missingItems(), plan.emittedItems()));
+        Object[] counterElements = ListTraversal.elements(counterList);
+        for (int counterIndex = 0, counterCount = counterList.size(); counterIndex < counterCount; counterIndex++) {
+            var counter = ListTraversal.get(counterList, counterElements, counterIndex);
+            for (var entryIterator = KeyCounterOps.fastIterator(counter); entryIterator.hasNext(); ) {
+                var entry = entryIterator.next();
+                KeyCounterOps.addExact(supplied, entry.getKey(), entry.getLongValue());
+            }
+        }
+        var queue = new ArrayDeque<State>();
+        var initial = new State(supplied, Map.copyOf(plan.patternTimes()));
+        queue.add(initial);
+        var visited = new ObjectOpenHashSet<State>();
+        visited.add(initial);
+        while (!queue.isEmpty()) {
+            var state = queue.removeFirst();
+            if (state.remaining().isEmpty()) return state.inventory().getOrDefault(plan.finalOutput().what(), 0L)
+                >= plan.finalOutput().amount();
+            for (var taskIterator = MapTraversal.fastIterator(state.remaining()); taskIterator.hasNext(); ) {
+                var task = taskIterator.next();
+                var inventory = new Object2LongOpenHashMap<>(state.inventory());
+                boolean enough = true;
+                for (var input : task.getKey().getInputs()) {
+                    var stack = input.getPossibleInputs()[0];
+                    long left = inventory.getOrDefault(stack.what(), 0L) - stack.amount() * input.getMultiplier();
+                    if (left < 0) { enough = false; break; }
+                    inventory.put(stack.what(), left);
+                }
+                if (!enough) continue;
+                var outputList = ListTraversal.randomAccess(task.getKey().getOutputs());
+                Object[] outputElements = ListTraversal.elements(outputList);
+                for (int outputIndex = 0, outputCount = outputList.size(); outputIndex < outputCount; outputIndex++) {
+                    var output = ListTraversal.get(outputList, outputElements, outputIndex);
+                    KeyCounterOps.addExact(inventory, output.what(), output.amount());
+                }
+                var remaining = new Object2LongOpenHashMap<>(state.remaining());
+                if (task.getValue() == 1) remaining.remove(task.getKey());
+                else remaining.addTo(task.getKey(), -1);
+                var next = new State(inventory, remaining);
+                if (visited.add(next)) queue.add(next);
+            }
+        }
+        return false;
     }
 
     @Test
@@ -94,38 +120,32 @@ final class CraftingPlanRepairTest {
     private record State(Map<AEKey, Long> inventory, Map<IPatternDetails, Long> remaining) {
     }
 
-    private static boolean reachable(CraftingPlan plan) {
-        var supplied = new java.util.HashMap<AEKey, Long>();
-        for (var counter : List.of(plan.usedItems(), plan.missingItems(), plan.emittedItems())) {
-            for (var entry : counter) supplied.merge(entry.getKey(), entry.getLongValue(), Math::addExact);
+    @Test
+    void competingFiniteConversionsFindTheOnlyViableFirstStep() throws Exception {
+        var a = key();
+        var b = key();
+        var c = key();
+        var result = key();
+        var ab = pattern(List.of(new GenericStack(a, 1), new GenericStack(b, 1)), List.of(new GenericStack(c, 2)));
+        var ac = pattern(List.of(new GenericStack(a, 1), new GenericStack(c, 1)), List.of(new GenericStack(b, 2)));
+        var ba = pattern(List.of(new GenericStack(b, 2)), List.of(new GenericStack(a, 2)));
+        var finish = pattern(List.of(new GenericStack(a, 1), new GenericStack(c, 2)), List.of(new GenericStack(result, 1)));
+        var recipes = Map.of(a, List.of(ba), b, List.of(ac), c, List.of(ab), result, List.of(finish));
+        var stock = Map.of(a, 1L, b, 1L, c, 1L);
+        var calc = calculation(result, 1, recipes, stock, 0);
+        var plan = calc.repairPlan(calc.runGraphBasedAttempt(1));
+        assertTrue(plan.missingItems().isEmpty(), () -> "Missing: " + plan.missingItems());
+        assertEquals(1, plan.finalOutput().amount());
+        for (var usedIterator = KeyCounterOps.fastIterator(plan.usedItems()); usedIterator.hasNext(); ) {
+            var used = usedIterator.next();
+            assertTrue(used.getLongValue() <= stock.getOrDefault(used.getKey(), 0L));
         }
-        var queue = new ArrayDeque<State>();
-        var initial = new State(supplied, Map.copyOf(plan.patternTimes()));
-        queue.add(initial);
-        var visited = new HashSet<State>();
-        visited.add(initial);
-        while (!queue.isEmpty()) {
-            var state = queue.removeFirst();
-            if (state.remaining().isEmpty()) return state.inventory().getOrDefault(plan.finalOutput().what(), 0L)
-                >= plan.finalOutput().amount();
-            for (var task : state.remaining().entrySet()) {
-                var inventory = new java.util.HashMap<>(state.inventory());
-                boolean enough = true;
-                for (var input : task.getKey().getInputs()) {
-                    var stack = input.getPossibleInputs()[0];
-                    long left = inventory.getOrDefault(stack.what(), 0L) - stack.amount() * input.getMultiplier();
-                    if (left < 0) { enough = false; break; }
-                    inventory.put(stack.what(), left);
-                }
-                if (!enough) continue;
-                for (var output : task.getKey().getOutputs()) inventory.merge(output.what(), output.amount(), Math::addExact);
-                var remaining = new java.util.HashMap<>(state.remaining());
-                if (task.getValue() == 1) remaining.remove(task.getKey());
-                else remaining.put(task.getKey(), task.getValue() - 1);
-                var next = new State(inventory, remaining);
-                if (visited.add(next)) queue.add(next);
-            }
-        }
-        return false;
+        assertTrue(reachable(plan), "an independent finite-state search must execute all declared crafts");
+        var display = plan.requestMetadata().get(5, TimeUnit.SECONDS).graph().orElseThrow();
+        assertEquals(1, display.requestedAmount());
+        var impossibleCalc = calculation(result, 2, recipes, stock, 0);
+        var impossible = impossibleCalc.repairPlan(impossibleCalc.runGraphBasedAttempt(2));
+        assertFalse(impossible.missingItems().isEmpty());
+        assertEquals(2, impossible.requestMetadata().get(5, TimeUnit.SECONDS).graph().orElseThrow().requestedAmount());
     }
 }

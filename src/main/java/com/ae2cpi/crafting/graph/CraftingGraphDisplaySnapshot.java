@@ -5,9 +5,8 @@ import appeng.api.implementations.blockentities.PatternContainerGroup;
 import appeng.api.stacks.AEKey;
 import com.ae2cpi.crafting.CraftingTreeProcess;
 import com.ae2cpi.crafting.execution.CraftingSupplierLocation;
-import com.google.common.math.LongMath;
+import com.ae2cpi.util.ListTraversal;
 import it.unimi.dsi.fastutil.objects.Object2LongLinkedOpenHashMap;
-import it.unimi.dsi.fastutil.objects.Object2LongMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectMaps;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
@@ -60,7 +59,10 @@ public record CraftingGraphDisplaySnapshot(AEKey rootWhat, long requestedAmount,
         public Node {
             inputs = Collections.unmodifiableList(inputs);
             var copiedLocations = new Object2ObjectLinkedOpenHashMap<PatternContainerGroup, List<CraftingSupplierLocation>>();
-            for (var machine : machines) {
+            var machineList = ListTraversal.randomAccess(machines);
+            Object[] machineElements = ListTraversal.elements(machineList);
+            for (int machineIndex = 0, machineCount = machineList.size(); machineIndex < machineCount; machineIndex++) {
+                var machine = ListTraversal.get(machineList, machineElements, machineIndex);
                 var locations = machineLocations.get(machine);
                 if (locations != null && !locations.isEmpty()) {
                     copiedLocations.put(machine, locations);
@@ -96,7 +98,7 @@ public record CraftingGraphDisplaySnapshot(AEKey rootWhat, long requestedAmount,
         private final CraftingGraph graph;
         private final ObjectArrayList<CraftingGraphNode> orderedNodes = new ObjectArrayList<>();
         private final Reference2IntMap<CraftingGraphNode> indexes = new Reference2IntOpenHashMap<>();
-        private final Reference2ObjectMap<CraftingGraphNode, Object2LongMap<AEKey>> remainingOutput =
+        private final Reference2ObjectMap<CraftingGraphNode, Object2LongLinkedOpenHashMap<AEKey>> remainingOutput =
             new Reference2ObjectOpenHashMap<>();
         private final ReferenceOpenHashSet<CraftingGraphNode> executed = new ReferenceOpenHashSet<>();
         private final Reference2ObjectMap<CraftingGraphNode, LocalDisplayFragment> localDisplays =
@@ -132,7 +134,10 @@ public record CraftingGraphDisplaySnapshot(AEKey rootWhat, long requestedAmount,
          */
         void recordPlanning(CraftingGraphNode node) {
             nodePlans.put(node, new NodePlan(node.getDemandAmount(), node.getCraftTimes()));
-            for (var edge : node.getInputs()) {
+            var edgeList = ListTraversal.randomAccess(node.getInputs());
+            Object[] edgeElements = ListTraversal.elements(edgeList);
+            for (int edgeIndex = 0, edgeCount = edgeList.size(); edgeIndex < edgeCount; edgeIndex++) {
+                var edge = ListTraversal.get(edgeList, edgeElements, edgeIndex);
                 if (edge.cycleCut()) {
                     edgeResults.put(edge, EdgeResult.withPlanning(edge, edgeResults.get(edge)));
                 }
@@ -144,7 +149,10 @@ public record CraftingGraphDisplaySnapshot(AEKey rootWhat, long requestedAmount,
          * demand, without constructing the display source on the calculation thread.
          */
         public void freezePlanningState() {
-            for (var node : orderedNodes) {
+            var nodeList = orderedNodes;
+            Object[] nodeElements = nodeList.elements();
+            for (int nodeIndex = 0, nodeCount = nodeList.size(); nodeIndex < nodeCount; nodeIndex++) {
+                var node = ((CraftingGraphNode) nodeElements[nodeIndex]);
                 recordPlanning(node);
             }
         }
@@ -184,7 +192,8 @@ public record CraftingGraphDisplaySnapshot(AEKey rootWhat, long requestedAmount,
             if (amount > 0) {
                 var outputs = remainingOutput.computeIfAbsent(node,
                     ignored -> new Object2LongLinkedOpenHashMap<>());
-                outputs.put(key, LongMath.saturatedAdd(outputs.getLong(key), amount));
+                long previous = outputs.addTo(key, amount);
+                if (previous > Long.MAX_VALUE - amount) outputs.put(key, Long.MAX_VALUE);
             }
         }
 
@@ -207,16 +216,28 @@ public record CraftingGraphDisplaySnapshot(AEKey rootWhat, long requestedAmount,
                 throw new IllegalStateException("Graph display source was built without a requested amount");
             }
             var topology = graph.getTopology();
-            for (var component : topology.getComponents()) {
+            var componentList = ListTraversal.randomAccess(topology.getComponents());
+            Object[] componentElements = ListTraversal.elements(componentList);
+            for (int componentIndex = 0, componentCount = componentList.size(); componentIndex < componentCount; componentIndex++) {
+                var component = ListTraversal.get(componentList, componentElements, componentIndex);
                 var nodes = component.nodes();
-                for (int i = 0, size = nodes.size(); i < size; i++) {
-                    componentOrder.put(nodes.get(i), i);
+                var nodesList = ListTraversal.randomAccess(nodes);
+                Object[] nodesElements = ListTraversal.elements(nodesList);
+                int nodesSize = nodesList.size();
+                for (int i = 0, size = nodesSize; i < size; i++) {
+                    componentOrder.put(ListTraversal.get(nodesList, nodesElements, i), i);
                 }
             }
             var sourceNodes = new ObjectArrayList<CraftingGraphDisplaySource.Node>(orderedNodes.size());
-            for (var node : orderedNodes) {
+            var nodeList2 = orderedNodes;
+            Object[] nodeElements2 = nodeList2.elements();
+            for (int nodeIndex2 = 0, nodeCount2 = nodeList2.size(); nodeIndex2 < nodeCount2; nodeIndex2++) {
+                var node = ((CraftingGraphNode) nodeElements2[nodeIndex2]);
                 var edges = new ObjectArrayList<CraftingGraphDisplaySource.Edge>(node.getInputs().size());
-                for (var edge : node.getInputs()) {
+                var edgeList2 = ListTraversal.randomAccess(node.getInputs());
+                Object[] edgeElements2 = ListTraversal.elements(edgeList2);
+                for (int edgeIndex2 = 0, edgeCount2 = edgeList2.size(); edgeIndex2 < edgeCount2; edgeIndex2++) {
+                    var edge = ListTraversal.get(edgeList2, edgeElements2, edgeIndex2);
                     var result = edgeResults.get(edge);
                     if (result == null) result = EMPTY_EDGE_RESULT;
                     var producer = edge.producer();
@@ -255,7 +276,10 @@ public record CraftingGraphDisplaySnapshot(AEKey rootWhat, long requestedAmount,
             if (indexes.containsKey(node)) return;
             indexes.put(node, orderedNodes.size());
             orderedNodes.add(node);
-            for (var edge : node.getInputs()) {
+            var edgeList3 = ListTraversal.randomAccess(node.getInputs());
+            Object[] edgeElements3 = ListTraversal.elements(edgeList3);
+            for (int edgeIndex3 = 0, edgeCount3 = edgeList3.size(); edgeIndex3 < edgeCount3; edgeIndex3++) {
+                var edge = ListTraversal.get(edgeList3, edgeElements3, edgeIndex3);
                 if (edge.producer() != null) collect(edge.producer());
             }
         }

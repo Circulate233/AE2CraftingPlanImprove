@@ -42,7 +42,8 @@ public final class RealInputTrackingInventoryView implements ICraftingInventory 
     }
 
     public void reinjectRealInputs() {
-        for (var entry : realExtracted) {
+        for (var entryIterator = KeyCounterOps.fastIterator(realExtracted); entryIterator.hasNext(); ) {
+            var entry = entryIterator.next();
             delegate.insert(entry.getKey(), entry.getLongValue(), Actionable.MODULATE);
         }
     }

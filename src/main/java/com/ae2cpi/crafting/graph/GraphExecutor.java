@@ -2,12 +2,15 @@ package com.ae2cpi.crafting.graph;
 
 import appeng.api.config.Actionable;
 import appeng.api.stacks.AEKey;
-import com.ae2cpi.crafting.KeyAmounts;
+import appeng.api.stacks.GenericStack;
 import appeng.api.stacks.KeyCounter;
 import com.ae2cpi.crafting.CraftBranchFailure;
 import com.ae2cpi.crafting.ImprovedCraftingCalculation;
+import com.ae2cpi.crafting.KeyAmounts;
+import com.ae2cpi.crafting.KeyCounterOps;
 import com.ae2cpi.crafting.inv.ChildCraftingSimulationState;
 import com.ae2cpi.crafting.inv.CraftingSimulationState;
+import com.ae2cpi.util.ListTraversal;
 import com.google.common.math.LongMath;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
@@ -35,7 +38,8 @@ public class GraphExecutor {
     }
 
     private static void ensureBoundaryCovers(KeyCounter planned, KeyCounter actual, String message) {
-        for (var entry : actual) {
+        for (var entryIterator = KeyCounterOps.fastIterator(actual); entryIterator.hasNext(); ) {
+            var entry = entryIterator.next();
             if (entry.getLongValue() > planned.get(entry.getKey())) {
                 throw new IllegalStateException(message + ": " + entry.getKey());
             }
@@ -43,7 +47,10 @@ public class GraphExecutor {
     }
 
     private static CraftingGraphEdge findBoundaryEdge(CraftingGraphNode node, AEKey key) {
-        for (var edge : node.getInputs()) {
+        var edgeList = ListTraversal.randomAccess(node.getInputs());
+        Object[] edgeElements = ListTraversal.elements(edgeList);
+        for (int edgeIndex = 0, edgeCount = edgeList.size(); edgeIndex < edgeCount; edgeIndex++) {
+            var edge = ListTraversal.get(edgeList, edgeElements, edgeIndex);
             if (edge.inputKey().equals(key)) return edge;
         }
         return null;
@@ -51,8 +58,14 @@ public class GraphExecutor {
 
     private static CraftingGraphEdge findBoundaryEdge(CraftingGraphTopology topology, int componentId,
                                                       List<CraftingGraphNode> nodes, AEKey key) {
-        for (var node : nodes) {
-            for (var edge : node.getInputs()) {
+        var nodeList = ListTraversal.randomAccess(nodes);
+        Object[] nodeElements = ListTraversal.elements(nodeList);
+        for (int nodeIndex2 = 0, nodeCount = nodeList.size(); nodeIndex2 < nodeCount; nodeIndex2++) {
+            var node = ListTraversal.get(nodeList, nodeElements, nodeIndex2);
+            var edgeList2 = ListTraversal.randomAccess(node.getInputs());
+            Object[] edgeElements2 = ListTraversal.elements(edgeList2);
+            for (int edgeIndex2 = 0, edgeCount2 = edgeList2.size(); edgeIndex2 < edgeCount2; edgeIndex2++) {
+                var edge = ListTraversal.get(edgeList2, edgeElements2, edgeIndex2);
                 if (edge.inputKey().equals(key)
                     && (edge.producer() == null || topology.getComponentId(edge.producer()) != componentId)) {
                     return edge;
@@ -63,7 +76,10 @@ public class GraphExecutor {
     }
 
     private static boolean hasCycleSeed(CraftingGraphNode node) {
-        for (var edge : node.getInputs()) {
+        var edgeList3 = ListTraversal.randomAccess(node.getInputs());
+        Object[] edgeElements3 = ListTraversal.elements(edgeList3);
+        for (int edgeIndex3 = 0, edgeCount3 = edgeList3.size(); edgeIndex3 < edgeCount3; edgeIndex3++) {
+            var edge = ListTraversal.get(edgeList3, edgeElements3, edgeIndex3);
             if (edge.cycleCut() && edge.seedDemand() > 0) return true;
         }
         return false;
@@ -80,8 +96,11 @@ public class GraphExecutor {
         var topology = graph.getTopology();
         var appliedComponents = topology.isCondensed() ? new IntOpenHashSet() : null;
 
-        for (int nodeIndex = order.size() - 1; nodeIndex >= 0; nodeIndex--) {
-            var node = order.get(nodeIndex);
+        var orderList = ListTraversal.randomAccess(order);
+        Object[] orderElements = ListTraversal.elements(orderList);
+        int orderSize = orderList.size();
+        for (int nodeIndex = orderSize - 1; nodeIndex >= 0; nodeIndex--) {
+            var node = ListTraversal.get(orderList, orderElements, nodeIndex);
             calc.handlePausing();
             if (node.getLocalComponentId() >= 0) {
                 if (appliedComponents.add(node.getLocalComponentId())) {
@@ -91,7 +110,7 @@ public class GraphExecutor {
             }
             int componentId = topology.isCondensed() ? topology.getComponentId(node) : -1;
             var component = componentId < 0 ? null : graph.getSccPlan(componentId);
-            if (component != null && component.ring() && appliedComponents.add(componentId)) {
+            if (component != null && component.ring() && !component.fixedComponent() && appliedComponents.add(componentId)) {
                 claimRingSeeds(component, inv, snapshot);
             }
             if (node.isExternalLeaf()) {
@@ -109,7 +128,7 @@ public class GraphExecutor {
             }
             if (snapshot != null) snapshot.recordNode(node);
             if (node.getCraftTimes() == 0 && !hasCycleSeed(node) && (component == null || !component.ring())) continue;
-            if (node.isLocalUnit()) {
+            if (node.isLocalUnit() && (component == null || component.local())) {
                 applyLocalUnit(node, inv, snapshot);
             } else {
                 applyNode(node, inv, snapshot, component);
@@ -119,8 +138,9 @@ public class GraphExecutor {
         if (root == null) {
             throw new IllegalStateException("Graph has no root node");
         }
-        if (root.getLocalComponentId() < 0 && !root.isLocalUnit() && !root.isExternalLeaf()
-            && root.getCraftTimes() >= 0) {
+        var rootComponent = topology.isCondensed() ? graph.getSccPlan(topology.getComponentId(root)) : null;
+        if (root.getLocalComponentId() < 0 && (!root.isLocalUnit() || rootComponent != null && !rootComponent.local())
+            && !root.isExternalLeaf() && root.getCraftTimes() >= 0) {
             // No parent edge owns the root native/emitter output stack.
             inv.addStackBytes(root.getWhat(), root.getDemandAmount(), 1);
         }
@@ -131,8 +151,14 @@ public class GraphExecutor {
     private void claimRingSeeds(SccPlan component, CraftingSimulationState inv,
                                 @Nullable CraftingGraphDisplaySnapshot.Builder snapshot) {
         // Claim all starting stock before any node can publish the ring's net outputs.
-        for (var member : component.nodes()) {
-            for (var edge : member.getInputs()) {
+        var memberList = ListTraversal.randomAccess(component.nodes());
+        Object[] memberElements = ListTraversal.elements(memberList);
+        for (int memberIndex = 0, memberCount = memberList.size(); memberIndex < memberCount; memberIndex++) {
+            var member = ListTraversal.get(memberList, memberElements, memberIndex);
+            var edgeList4 = ListTraversal.randomAccess(member.getInputs());
+            Object[] edgeElements4 = ListTraversal.elements(edgeList4);
+            for (int edgeIndex4 = 0, edgeCount4 = edgeList4.size(); edgeIndex4 < edgeCount4; edgeIndex4++) {
+                var edge = ListTraversal.get(edgeList4, edgeElements4, edgeIndex4);
                 if (!edge.cycleCut()) continue;
                 long required = edge.seedDemand();
                 long got = inv.extract(edge.inputKey(), required, Actionable.MODULATE);
@@ -162,7 +188,8 @@ public class GraphExecutor {
         var transaction = new ChildCraftingSimulationState(inv);
         var boundaryResults = new ObjectArrayList<BoundaryResult>();
         try {
-            for (var boundary : discovery.boundaryDemands()) {
+            for (var boundaryIterator = KeyCounterOps.fastIterator(discovery.boundaryDemands()); boundaryIterator.hasNext(); ) {
+                var boundary = boundaryIterator.next();
                 calc.handlePausing();
                 var edge = findBoundaryEdge(topology, componentId, component.nodes(), boundary.getKey());
                 long extracted = transaction.extract(boundary.getKey(), boundary.getLongValue(), Actionable.MODULATE);
@@ -176,7 +203,10 @@ public class GraphExecutor {
             throw failure;
         }
 
-        for (var result : boundaryResults) {
+        var resultList = boundaryResults;
+        Object[] resultElements = resultList.elements();
+        for (int resultIndex = 0, resultCount = resultList.size(); resultIndex < resultCount; resultIndex++) {
+            var result = ((BoundaryResult) resultElements[resultIndex]);
             if (snapshot != null && result.edge != null) {
                 snapshot.recordEdge(result.edge, result.needed, result.extracted);
             }
@@ -184,7 +214,10 @@ public class GraphExecutor {
                 calc.addMissing(result.key, result.needed - result.extracted);
             }
         }
-        for (var entry : discovery.entries()) {
+        var entryList = ListTraversal.randomAccess(discovery.entries());
+        Object[] entryElements = ListTraversal.elements(entryList);
+        for (int entryIndex = 0, entryCount = entryList.size(); entryIndex < entryCount; entryIndex++) {
+            var entry = ListTraversal.get(entryList, entryElements, entryIndex);
             if (entry.nodeIndex() < 0 || entry.nodeIndex() >= component.nodes().size()) {
                 throw new IllegalStateException("Local component entry node index out of range: " + entry.nodeIndex());
             }
@@ -197,16 +230,25 @@ public class GraphExecutor {
                 }
             }
             if (entry.pattern() == null) continue;
-            for (var output : entry.pattern().getOutputs()) {
+            var outputList = ListTraversal.randomAccess(entry.pattern().getOutputs());
+            Object[] outputElements = ListTraversal.elements(outputList);
+            for (int outputIndex = 0, outputCount = outputList.size(); outputIndex < outputCount; outputIndex++) {
+                var output = ListTraversal.get(outputList, outputElements, outputIndex);
                 if (snapshot != null) {
                     snapshot.recordOutput(node, output.what(),
                         LongMath.saturatedMultiply(output.amount(), entry.craftTimes()));
                 }
             }
         }
-        for (var entry : discovery.entries()) {
+        var entryList2 = ListTraversal.randomAccess(discovery.entries());
+        Object[] entryElements2 = ListTraversal.elements(entryList2);
+        for (int entryIndex2 = 0, entryCount2 = entryList2.size(); entryIndex2 < entryCount2; entryIndex2++) {
+            var entry = ListTraversal.get(entryList2, entryElements2, entryIndex2);
             var node = component.nodes().get(entry.nodeIndex());
-            for (var edge : node.getInputs()) {
+            var edgeList5 = ListTraversal.randomAccess(node.getInputs());
+            Object[] edgeElements5 = ListTraversal.elements(edgeList5);
+            for (int edgeIndex5 = 0, edgeCount5 = edgeList5.size(); edgeIndex5 < edgeCount5; edgeIndex5++) {
+                var edge = ListTraversal.get(edgeList5, edgeElements5, edgeIndex5);
                 if (edge.producer() != null && topology.getComponentId(edge.producer()) == componentId
                     && snapshot != null) {
                     snapshot.recordInternalEdge(edge,
@@ -233,7 +275,8 @@ public class GraphExecutor {
             var marker = calc.createCalculationMarker();
             var boundaryResults = new ObjectArrayList<BoundaryResult>();
             try {
-                for (var boundary : boundaryDemands) {
+                for (var boundaryIterator2 = KeyCounterOps.fastIterator(boundaryDemands); boundaryIterator2.hasNext(); ) {
+                    var boundary = boundaryIterator2.next();
                     var edge = findBoundaryEdge(node, boundary.getKey());
                     long extracted = transaction.extract(boundary.getKey(), boundary.getLongValue(), Actionable.MODULATE);
                     transaction.addStackBytes(boundary.getKey(), extracted, 1);
@@ -246,7 +289,10 @@ public class GraphExecutor {
                 throw failure;
             }
             node.setCraftTimes(plan.craftTimes());
-            for (var result : boundaryResults) {
+            var resultList2 = boundaryResults;
+            Object[] resultElements2 = resultList2.elements();
+            for (int resultIndex2 = 0, resultCount2 = resultList2.size(); resultIndex2 < resultCount2; resultIndex2++) {
+                var result = ((BoundaryResult) resultElements2[resultIndex2]);
                 if (snapshot != null && result.edge != null) {
                     snapshot.recordEdge(result.edge, result.needed, result.extracted);
                 }
@@ -255,7 +301,10 @@ public class GraphExecutor {
                 }
             }
             if (snapshot != null) snapshot.recordLocalDisplay(node, plan.displayFragment());
-            for (var output : plan.pattern().getOutputs()) {
+            var outputList2 = ListTraversal.randomAccess(plan.pattern().getOutputs());
+            Object[] outputElements2 = ListTraversal.elements(outputList2);
+            for (int outputIndex2 = 0, outputCount2 = outputList2.size(); outputIndex2 < outputCount2; outputIndex2++) {
+                var output = ListTraversal.get(outputList2, outputElements2, outputIndex2);
                 if (snapshot != null) {
                     snapshot.recordOutput(node, output.what(),
                         LongMath.saturatedMultiply(output.amount(), plan.craftTimes()));
@@ -279,19 +328,22 @@ public class GraphExecutor {
         boolean ring = sccPlan != null && sccPlan.ring();
         CraftingGraphEdge cycleCut = null;
         var inputs = node.getInputs();
-        for (int inputIndex = 0; inputIndex < inputs.size(); inputIndex++) {
-            var edge = inputs.get(inputIndex);
-            if (ring && edge.cycleCut()) {
+        var inputsList = ListTraversal.randomAccess(inputs);
+        Object[] inputsElements = ListTraversal.elements(inputsList);
+        int inputsSize = inputsList.size();
+        for (int inputIndex = 0; inputIndex < inputsSize; inputIndex++) {
+            var edge = ListTraversal.get(inputsList, inputsElements, inputIndex);
+            if (ring && !sccPlan.fixedComponent() && edge.cycleCut()) {
                 inv.addStackBytes(edge.inputKey(), edge.seedAllocated(), 1);
                 continue;
             }
             if (cycleCut == null && edge.cycleCut()) cycleCut = edge;
             long needed = edge.cycleCut() ? edge.seedDemand()
-                : KeyAmounts.multiply(edge.inputKey(), edge.amountPerCraft(), times);
+                : edge.requiredForCrafts(times);
             boolean ownsInputBytes = edge.producer() == null
                 || (edge.producer().getLocalComponentId() < 0 && !edge.producer().isLocalUnit());
             if (ownsInputBytes && !edge.cycleCut()) {
-                inv.addStackBytes(edge.inputKey(), edge.amountPerCraft(), times);
+                inv.addStackBytes(edge.inputKey(), edge.nativeAmountPerCraft(), times);
             }
             if (edge.cycleCut() && needed == 0) {
                 if (snapshot != null) snapshot.recordEdge(edge, 0, 0);
@@ -307,8 +359,9 @@ public class GraphExecutor {
             if (edge.cycleCut()) {
                 if (ownsInputBytes) inv.addStackBytes(edge.inputKey(), got, 1);
                 edge.recordSeedResult(got, shortfall);
-                calc.recordGraphRecursiveSeed(node.getWhat(), edge.inputKey(), needed, got, shortfall,
-                    edge.reserveDemand());
+                if (!ring || shortfall > 0)
+                    calc.recordGraphRecursiveSeed(node.getWhat(), edge.inputKey(), needed, got, shortfall,
+                        ring ? 0 : edge.reserveDemand());
                 if (shortfall > 0 && edge.inputKey().equals(calc.getOutput())) calc.addIntermediateFinalOutput(shortfall);
             }
             if (snapshot != null) snapshot.recordEdge(edge, needed, got);
@@ -319,11 +372,27 @@ public class GraphExecutor {
             }
         }
 
-        var outputs = node.getOutputs();
-        for (int outputIndex = 0; outputIndex < outputs.size(); outputIndex++) {
-            var output = outputs.get(outputIndex);
+        var outputs = new KeyCounter();
+        var outputList3 = ListTraversal.randomAccess(node.getOutputs());
+        Object[] outputElements3 = ListTraversal.elements(outputList3);
+        for (int outputIndex3 = 0, outputCount3 = outputList3.size(); outputIndex3 < outputCount3; outputIndex3++) {
+            var output = ListTraversal.get(outputList3, outputElements3, outputIndex3);
+            KeyAmounts.addTo(outputs, output.what(), output.amount());
+        }
+        for (var entryIterator2 = KeyCounterOps.fastIterator(outputs); entryIterator2.hasNext(); ) {
+            var entry = entryIterator2.next();
+            var output = new GenericStack(entry.getKey(), entry.getLongValue());
             long outputAmount = KeyAmounts.multiply(output.what(), output.amount(), times);
-            if ((ring || cycleCut != null) && output.what().equals(node.getWhat())) {
+            var edgeList6 = ListTraversal.randomAccess(inputs);
+            Object[] edgeElements6 = ListTraversal.elements(edgeList6);
+            for (int edgeIndex6 = 0, edgeCount6 = edgeList6.size(); edgeIndex6 < edgeCount6; edgeIndex6++) {
+                var edge = ListTraversal.get(edgeList6, edgeElements6, edgeIndex6);
+                if (edge.inputKey().equals(output.what()))
+                    outputAmount = KeyAmounts.subtract(output.what(), outputAmount, edge.reusedForCrafts(times));
+            }
+            if (ring && sccPlan.fixedComponent() && output.what().equals(node.getWhat())) {
+                outputAmount = Math.max(0, KeyAmounts.subtract(output.what(), outputAmount, sccPlan.takenByCycle(node)));
+            } else if ((ring || cycleCut != null) && output.what().equals(node.getWhat())) {
                 outputAmount = sccPlan.plannedOutput(node);
             }
             if (calc.isPseudo(pattern) && output.what().equals(calc.getOutput())) {
@@ -334,7 +403,10 @@ public class GraphExecutor {
             if (snapshot != null) snapshot.recordOutput(node, output.what(), outputAmount);
         }
 
-        if (times > 0) inv.addCrafting(pattern, times);
+        if (times > 0) {
+            inv.addCrafting(pattern, times);
+            calc.recordNativePatternPlan();
+        }
 
         inv.addBytes(times);
 

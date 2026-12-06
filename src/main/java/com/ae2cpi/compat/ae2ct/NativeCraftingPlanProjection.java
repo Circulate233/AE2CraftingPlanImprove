@@ -4,9 +4,11 @@ import appeng.api.crafting.IPatternDetails;
 import appeng.api.networking.crafting.ICraftingPlan;
 import appeng.api.stacks.KeyCounter;
 import appeng.crafting.CraftingPlan;
+import com.ae2cpi.crafting.KeyCounterOps;
+import it.unimi.dsi.fastutil.objects.Object2LongLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
+import it.unimi.dsi.fastutil.objects.Object2LongMaps;
 
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -33,19 +35,20 @@ public final class NativeCraftingPlanProjection {
 
     private static KeyCounter copy(KeyCounter source) {
         var result = new KeyCounter();
-        result.addAll(source);
+        KeyCounterOps.addAll(result, source);
         return result;
     }
 
     private static Map<IPatternDetails, Long> copyPatternTimes(Map<IPatternDetails, Long> source) {
-        var result = new LinkedHashMap<IPatternDetails, Long>(source.size());
+        var result = new Object2LongLinkedOpenHashMap<IPatternDetails>(source.size());
         if (source instanceof Object2LongMap<?> primitiveMap) {
-            for (var entry : primitiveMap.object2LongEntrySet()) {
+            for (var entryIterator = Object2LongMaps.fastIterator(primitiveMap); entryIterator.hasNext(); ) {
+                var entry = entryIterator.next();
                 result.put((IPatternDetails) entry.getKey(), entry.getLongValue());
             }
         } else {
             result.putAll(source);
         }
-        return Map.copyOf(result);
+        return Object2LongMaps.unmodifiable(result);
     }
 }

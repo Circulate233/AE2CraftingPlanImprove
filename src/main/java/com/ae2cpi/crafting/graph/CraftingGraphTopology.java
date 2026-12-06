@@ -1,5 +1,6 @@
 package com.ae2cpi.crafting.graph;
 
+import com.ae2cpi.util.ListTraversal;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntComparator;
 import it.unimi.dsi.fastutil.ints.IntHeapPriorityQueue;
@@ -8,7 +9,6 @@ import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.Reference2IntMap;
 import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
-
 import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.Comparator;
@@ -40,8 +40,11 @@ public final class CraftingGraphTopology {
     static CraftingGraphTopology analyze(CraftingGraph graph) {
         int edgeCount = 0;
         var nodes = graph.getAllNodes();
-        for (int i = 0; i < nodes.size(); i++) {
-            edgeCount += nodes.get(i).getInputs().size();
+        var nodesList = ListTraversal.randomAccess(nodes);
+        Object[] nodesElements = ListTraversal.elements(nodesList);
+        int nodesSize = nodesList.size();
+        for (int i = 0; i < nodesSize; i++) {
+            edgeCount += ListTraversal.get(nodesList, nodesElements, i).getInputs().size();
         }
         var nodeOrder = kahnSortNodes(graph);
         if (nodeOrder.size() == graph.getNodeCount()) {
@@ -53,7 +56,10 @@ public final class CraftingGraphTopology {
 
     private static CraftingGraphTopology condense(CraftingGraph graph, int edgeCount) {
         var tarjan = new Tarjan();
-        for (var node : graph.getAllNodes()) {
+        var nodeList = ListTraversal.randomAccess(graph.getAllNodes());
+        Object[] nodeElements = ListTraversal.elements(nodeList);
+        for (int nodeIndex = 0, nodeCount = nodeList.size(); nodeIndex < nodeCount; nodeIndex++) {
+            var node = ListTraversal.get(nodeList, nodeElements, nodeIndex);
             tarjan.visitIfNeeded(node);
         }
 
@@ -62,15 +68,25 @@ public final class CraftingGraphTopology {
         var dependencySets = new IntOpenHashSet[componentCount];
         var inDegree = new int[componentCount];
         var componentOrdinals = new int[componentCount];
+        var componentsList = tarjan.components;
+        Object[] componentsElements = componentsList.elements();
         for (int i = 0; i < componentCount; i++) {
             dependencies[i] = new IntArrayList();
             dependencySets[i] = new IntOpenHashSet();
-            componentOrdinals[i] = tarjan.components.get(i).getFirst().getOrdinal();
+            componentOrdinals[i] = ((ObjectArrayList<CraftingGraphNode>) componentsElements[i]).getFirst().getOrdinal();
         }
 
+        var componentsList2 = tarjan.components;
+        Object[] componentsElements2 = componentsList2.elements();
         for (int componentId = 0; componentId < componentCount; componentId++) {
-            for (var node : tarjan.components.get(componentId)) {
-                for (var edge : node.getInputs()) {
+            var nodeList2 = ((ObjectArrayList<CraftingGraphNode>) componentsElements2[componentId]);
+            Object[] nodeElements2 = nodeList2.elements();
+            for (int nodeIndex2 = 0, nodeCount2 = nodeList2.size(); nodeIndex2 < nodeCount2; nodeIndex2++) {
+                var node = ((CraftingGraphNode) nodeElements2[nodeIndex2]);
+                var edgeList = ListTraversal.randomAccess(node.getInputs());
+                Object[] edgeElements = ListTraversal.elements(edgeList);
+                for (int edgeIndex = 0, edgeCount2 = edgeList.size(); edgeIndex < edgeCount2; edgeIndex++) {
+                    var edge = ListTraversal.get(edgeList, edgeElements, edgeIndex);
                     var producer = edge.producer();
                     if (producer == null) {
                         continue;
@@ -97,7 +113,10 @@ public final class CraftingGraphTopology {
         while (!queue.isEmpty()) {
             int componentId = queue.dequeueInt();
             orderedOldIds.add(componentId);
-            for (int dependencyId : dependencies[componentId]) {
+            var dependencyIdList = ListTraversal.randomAccess(dependencies[componentId]);
+            Object[] dependencyIdElements = ListTraversal.elements(dependencyIdList);
+            for (int dependencyIdIndex = 0, dependencyIdCount = dependencyIdList.size(); dependencyIdIndex < dependencyIdCount; dependencyIdIndex++) {
+                int dependencyId = ListTraversal.get(dependencyIdList, dependencyIdElements, dependencyIdIndex);
                 if (--inDegree[dependencyId] == 0) {
                     queue.enqueue(dependencyId);
                 }
@@ -111,11 +130,16 @@ public final class CraftingGraphTopology {
         componentIds.defaultReturnValue(-1);
         var components = new ObjectArrayList<Component>(componentCount);
         var nodeOrder = new ObjectArrayList<CraftingGraphNode>(graph.getNodeCount());
+        var orderedOldIdsList = orderedOldIds;
+        int[] orderedOldIdsElements = orderedOldIdsList.elements();
         for (int newId = 0; newId < componentCount; newId++) {
-            int oldId = orderedOldIds.getInt(newId);
+            int oldId = orderedOldIdsElements[newId];
             var nodes = tarjan.components.get(oldId);
             boolean cyclic = nodes.size() > 1 || hasSelfLoop(nodes.getFirst());
-            for (var node : nodes) {
+            var nodeList3 = nodes;
+            Object[] nodeElements3 = nodeList3.elements();
+            for (int nodeIndex3 = 0, nodeCount3 = nodeList3.size(); nodeIndex3 < nodeCount3; nodeIndex3++) {
+                var node = ((CraftingGraphNode) nodeElements3[nodeIndex3]);
                 componentIds.put(node, newId);
                 nodeOrder.add(node);
             }
@@ -131,7 +155,10 @@ public final class CraftingGraphTopology {
         var queue = new PriorityQueue<>(NODE_ORDER);
         var result = new ObjectArrayList<CraftingGraphNode>(graph.getNodeCount());
 
-        for (var node : graph.getAllNodes()) {
+        var nodeList4 = ListTraversal.randomAccess(graph.getAllNodes());
+        Object[] nodeElements4 = ListTraversal.elements(nodeList4);
+        for (int nodeIndex4 = 0, nodeCount4 = nodeList4.size(); nodeIndex4 < nodeCount4; nodeIndex4++) {
+            var node = ListTraversal.get(nodeList4, nodeElements4, nodeIndex4);
             int degree = node.getParents().size();
             inDegree.put(node, degree);
             if (degree == 0) {
@@ -143,7 +170,10 @@ public final class CraftingGraphTopology {
             var node = queue.remove();
             result.add(node);
 
-            for (var edge : node.getInputs()) {
+            var edgeList2 = ListTraversal.randomAccess(node.getInputs());
+            Object[] edgeElements2 = ListTraversal.elements(edgeList2);
+            for (int edgeIndex2 = 0, edgeCount3 = edgeList2.size(); edgeIndex2 < edgeCount3; edgeIndex2++) {
+                var edge = ListTraversal.get(edgeList2, edgeElements2, edgeIndex2);
                 var producer = edge.producer();
                 if (producer == null) {
                     continue;
@@ -197,7 +227,10 @@ public final class CraftingGraphTopology {
     }
 
     private static boolean hasSelfLoop(CraftingGraphNode node) {
-        for (var edge : node.getInputs()) {
+        var edgeList3 = ListTraversal.randomAccess(node.getInputs());
+        Object[] edgeElements3 = ListTraversal.elements(edgeList3);
+        for (int edgeIndex3 = 0, edgeCount4 = edgeList3.size(); edgeIndex3 < edgeCount4; edgeIndex3++) {
+            var edge = ListTraversal.get(edgeList3, edgeElements3, edgeIndex3);
             if (edge.producer() == node) {
                 return true;
             }

@@ -3,6 +3,7 @@ package com.ae2cpi.crafting.graph;
 import appeng.api.crafting.IPatternDetails;
 import appeng.api.stacks.AEKey;
 import com.ae2cpi.crafting.CraftingTreeProcess;
+import com.ae2cpi.util.ListTraversal;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import org.jetbrains.annotations.Nullable;
 
@@ -34,9 +35,15 @@ public final class CraftingGraphDisplaySource {
 
     public CraftingGraphDisplaySnapshot materialize() {
         var snapshots = new ObjectArrayList<CraftingGraphDisplaySnapshot.Node>(nodes.size());
-        for (var node : nodes) {
+        var nodeList = ListTraversal.randomAccess(nodes);
+        Object[] nodeElements = ListTraversal.elements(nodeList);
+        for (int nodeIndex = 0, nodeCount = nodeList.size(); nodeIndex < nodeCount; nodeIndex++) {
+            var node = ListTraversal.get(nodeList, nodeElements, nodeIndex);
             var edges = new ObjectArrayList<CraftingGraphDisplaySnapshot.Edge>(node.inputs().size());
-            for (var edge : node.inputs()) {
+            var edgeList = ListTraversal.randomAccess(node.inputs());
+            Object[] edgeElements = ListTraversal.elements(edgeList);
+            for (int edgeIndex = 0, edgeCount = edgeList.size(); edgeIndex < edgeCount; edgeIndex++) {
+                var edge = ListTraversal.get(edgeList, edgeElements, edgeIndex);
                 edges.add(new CraftingGraphDisplaySnapshot.Edge(edge.inputKey(), edge.amountPerCraft(),
                     edge.producerIndex(), edge.cycleCut(), edge.needed(), edge.allocatedOutput(),
                     edge.extractedExternal(), edge.missing(), edge.seedRequired(), edge.seedAllocated(),
@@ -58,12 +65,18 @@ public final class CraftingGraphDisplaySource {
             return null;
         }
         var processes = new ObjectArrayList<LocalDisplayFragment.Process>(source.processes().size());
-        for (var process : source.processes()) {
+        var processList = ListTraversal.randomAccess(source.processes());
+        Object[] processElements = ListTraversal.elements(processList);
+        for (int processIndex = 0, processCount = processList.size(); processIndex < processCount; processIndex++) {
+            var process = ListTraversal.get(processList, processElements, processIndex);
             var machineInfo = process.pattern() == null
                 ? new CraftingTreeProcess.MachineInfo(List.of(), Map.of())
                 : machineInfoResolver.apply(process.pattern());
             var inputs = new ObjectArrayList<LocalDisplayFragment>(process.inputs().size());
-            for (var input : process.inputs()) {
+            var inputList = ListTraversal.randomAccess(process.inputs());
+            Object[] inputElements = ListTraversal.elements(inputList);
+            for (int inputIndex = 0, inputCount = inputList.size(); inputIndex < inputCount; inputIndex++) {
+                var input = ListTraversal.get(inputList, inputElements, inputIndex);
                 inputs.add(materializeLocalDisplay(input));
             }
             processes.add(new LocalDisplayFragment.Process(process.times(), process.pattern(), machineInfo.groups(),

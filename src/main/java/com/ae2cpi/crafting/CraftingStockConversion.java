@@ -1,23 +1,22 @@
 package com.ae2cpi.crafting;
 
-import appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern;
 import appeng.api.crafting.IPatternDetails;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.KeyCounter;
-
-
+import appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern;
+import com.ae2cpi.util.ListTraversal;
 import it.unimi.dsi.fastutil.objects.Object2LongLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Object2ObjectLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import org.jetbrains.annotations.Nullable;
 
 import java.math.BigInteger;
 import java.util.ArrayDeque;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.Collections;
 
 /**
  * A bounded fallback for exact, non-growing stock conversions. Reserving a downstream input too early can prevent
@@ -35,8 +34,8 @@ final class CraftingStockConversion {
 
     private final CraftingPlan original;
     private final ImprovedCraftingCalculation calculation;
-    private final Map<AEKey, Integer> indices = new LinkedHashMap<>();
-    private final List<Recipe> recipes = new ArrayList<>();
+    private final Map<AEKey, Integer> indices = new Object2ObjectLinkedOpenHashMap<>();
+    private final List<Recipe> recipes = new ObjectArrayList<>();
     private List<AEKey> keys;
     private long[] initial;
     private long[] reserves;
@@ -59,10 +58,48 @@ final class CraftingStockConversion {
         return search.search();
     }
 
+    private static @Nullable Recipe readRecipe(IPatternDetails pattern, AEKey target) {
+        if (pattern instanceof IMolecularAssemblerSupportedPattern || PseudoPatternDetails.isPseudo(pattern)) return null;
+        var inputs = new KeyCounter();
+        var outputs = new KeyCounter();
+        for (var input : pattern.getInputs()) {
+            var variants = input.getPossibleInputs();
+            if (variants.length != 1 || variants[0].amount() <= 0 || input.getMultiplier() <= 0
+                || input.getRemainingKey(variants[0].what()) != null) return null;
+            var stack = variants[0];
+            // The final request is new production, never an extraction of stored output.
+            // Cycles consuming the requested output keep using the general recursive planner.
+            if (stack.what().equals(target)) return null;
+            KeyAmounts.addTo(inputs, stack.what(), KeyAmounts.multiply(stack.what(), stack.amount(), input.getMultiplier()));
+        }
+        var outputList = ListTraversal.randomAccess(pattern.getOutputs());
+        Object[] outputElements = ListTraversal.elements(outputList);
+        for (int outputIndex = 0, outputCount = outputList.size(); outputIndex < outputCount; outputIndex++) {
+            var output = ListTraversal.get(outputList, outputElements, outputIndex);
+            if (output.amount() <= 0) return null;
+            KeyAmounts.addTo(outputs, output.what(), output.amount());
+        }
+        if (inputs.isEmpty() || outputs.isEmpty() || total(outputs).compareTo(total(inputs)) > 0) return null;
+        return new Recipe(pattern, inputs, outputs);
+    }
+
+    private static BigInteger total(KeyCounter counter) {
+        var total = BigInteger.ZERO;
+        for (var entryIterator = KeyCounterOps.fastIterator(counter); entryIterator.hasNext(); ) {
+            var entry = entryIterator.next();
+            total = total.add(BigInteger.valueOf(entry.getLongValue()));
+        }
+        return total;
+    }
+
+    private int index(AEKey key) {
+        return this.indices.computeIfAbsent(key, ignored -> this.indices.size());
+    }
+
     private boolean prepare() throws InterruptedException {
         var pending = new ArrayDeque<AEKey>();
-        var visited = new HashSet<AEKey>();
-        var patterns = new HashSet<IPatternDetails>();
+        var visited = new ObjectOpenHashSet<AEKey>();
+        var patterns = new ObjectOpenHashSet<IPatternDetails>();
         var target = this.original.finalOutput().what();
         index(target);
         pending.add(target);
@@ -70,7 +107,10 @@ final class CraftingStockConversion {
             this.calculation.handlePausing();
             var key = pending.removeFirst();
             if (!visited.add(key)) continue;
-            for (var pattern : this.calculation.getCraftingFor(key)) {
+            var patternList = ListTraversal.randomAccess(this.calculation.getCraftingFor(key));
+            Object[] patternElements = ListTraversal.elements(patternList);
+            for (int patternIndex = 0, patternCount = patternList.size(); patternIndex < patternCount; patternIndex++) {
+                var pattern = ListTraversal.get(patternList, patternElements, patternIndex);
                 if (!patterns.add(pattern)) continue;
                 if (patterns.size() > MAX_PATTERN_CANDIDATES) return false;
                 Recipe recipe;
@@ -97,51 +137,27 @@ final class CraftingStockConversion {
         this.reserves = new long[this.keys.size()];
         this.supplied = new KeyCounter();
         var targets = this.original.recursiveReserveTargets();
-        for (int i = 1; i < this.keys.size(); i++) {
-            var key = this.keys.get(i);
+        var keysList = ListTraversal.randomAccess(this.keys);
+        Object[] keysElements = ListTraversal.elements(keysList);
+        int keysSize = keysList.size();
+        for (int i = 1; i < keysSize; i++) {
+            var key = ListTraversal.get(keysList, keysElements, i);
             this.initial[i] = this.calculation.getNetworkAmount(key);
             this.reserves[i] = targets.get(key);
             if (this.initial[i] > 0) KeyAmounts.addTo(this.supplied, key, this.initial[i]);
         }
-        for (var recipe : this.recipes) recipe.compile(this.indices);
+        var recipeList = ListTraversal.randomAccess(this.recipes);
+        Object[] recipeElements = ListTraversal.elements(recipeList);
+        for (int recipeIndex = 0, recipeCount = recipeList.size(); recipeIndex < recipeCount; recipeIndex++) {
+            var recipe = ListTraversal.get(recipeList, recipeElements, recipeIndex);
+            recipe.compile(this.indices);
+        }
         return true;
-    }
-
-    private static @Nullable Recipe readRecipe(IPatternDetails pattern, AEKey target) {
-        if (pattern instanceof IMolecularAssemblerSupportedPattern || PseudoPatternDetails.isPseudo(pattern)) return null;
-        var inputs = new KeyCounter();
-        var outputs = new KeyCounter();
-        for (var input : pattern.getInputs()) {
-            var variants = input.getPossibleInputs();
-            if (variants.length != 1 || variants[0].amount() <= 0 || input.getMultiplier() <= 0
-                || input.getRemainingKey(variants[0].what()) != null) return null;
-            var stack = variants[0];
-            // The final request is new production, never an extraction of stored output.
-            // Cycles consuming the requested output keep using the general recursive planner.
-            if (stack.what().equals(target)) return null;
-            KeyAmounts.addTo(inputs, stack.what(), KeyAmounts.multiply(stack.what(), stack.amount(), input.getMultiplier()));
-        }
-        for (var output : pattern.getOutputs()) {
-            if (output.amount() <= 0) return null;
-            KeyAmounts.addTo(outputs, output.what(), output.amount());
-        }
-        if (inputs.isEmpty() || outputs.isEmpty() || total(outputs).compareTo(total(inputs)) > 0) return null;
-        return new Recipe(pattern, inputs, outputs);
-    }
-
-    private int index(AEKey key) {
-        return this.indices.computeIfAbsent(key, ignored -> this.indices.size());
-    }
-
-    private static BigInteger total(KeyCounter counter) {
-        var total = BigInteger.ZERO;
-        for (var entry : counter) total = total.add(BigInteger.valueOf(entry.getLongValue()));
-        return total;
     }
 
     private @Nullable CraftingPlan search() throws InterruptedException {
         var pending = new ArrayDeque<State>();
-        var visited = new HashSet<State>();
+        var visited = new ObjectOpenHashSet<State>();
         var start = new State(this.initial, new long[this.recipes.size()], null);
         pending.add(start);
         visited.add(start);
@@ -149,9 +165,12 @@ final class CraftingStockConversion {
         while (!pending.isEmpty()) {
             this.calculation.handlePausing();
             var current = pending.removeFirst();
-            for (int i = 0; i < this.recipes.size(); i++) {
+            var recipesList = ListTraversal.randomAccess(this.recipes);
+            Object[] recipesElements = ListTraversal.elements(recipesList);
+            int recipesSize = recipesList.size();
+            for (int i = 0; i < recipesSize; i++) {
                 if (++transitions > MAX_TRANSITIONS) return null;
-                var recipe = this.recipes.get(i);
+                var recipe = ListTraversal.get(recipesList, recipesElements, i);
                 long maximum = recipe.runnable(current.inventory);
                 if (recipe.outputs.get(this.keys.getFirst()) > 0) {
                     long remaining = this.original.finalOutput().amount() - current.inventory[0];
@@ -196,7 +215,10 @@ final class CraftingStockConversion {
         var counts = end.crafts;
         try {
             var times = new Object2LongLinkedOpenHashMap<IPatternDetails>();
-            for (int i = 0; i < counts.length; i++) if (counts[i] > 0) times.put(this.recipes.get(i).pattern, counts[i]);
+            var recipesList2 = ListTraversal.randomAccess(this.recipes);
+            Object[] recipesElements2 = ListTraversal.elements(recipesList2);
+            for (int i = 0; i < counts.length; i++)
+                if (counts[i] > 0) times.put(ListTraversal.get(recipesList2, recipesElements2, i).pattern, counts[i]);
             var candidate = this.original.withContents(this.supplied, new KeyCounter(), new KeyCounter(),
                 times, this.calculation);
             ImprovedCraftingCalculation.validateAmounts(candidate);
@@ -204,11 +226,14 @@ final class CraftingStockConversion {
             if (required == null) {
                 // The search found an executable path. A different greedy hash order need not execute the same
                 // count vector, so retain and independently validate the actual witness instead of rejecting it.
-                var steps = new ArrayList<CraftingDispatchOrder.Step>();
+                var steps = new ObjectArrayList<CraftingDispatchOrder.Step>();
                 for (var current = end; current.parent != null; current = current.parent) {
+                    var recipesList3 = ListTraversal.randomAccess(this.recipes);
+                    Object[] recipesElements3 = ListTraversal.elements(recipesList3);
                     for (int i = 0; i < counts.length; i++) {
                         long crafts = current.crafts[i] - current.parent.crafts[i];
-                        if (crafts > 0) steps.add(new CraftingDispatchOrder.Step(this.recipes.get(i).pattern, crafts));
+                        if (crafts > 0)
+                            steps.add(new CraftingDispatchOrder.Step(ListTraversal.get(recipesList3, recipesElements3, i).pattern, crafts));
                     }
                 }
                 Collections.reverse(steps);
@@ -216,9 +241,12 @@ final class CraftingStockConversion {
                 required = CraftingCpuReplay.requiredStock(candidate, this.calculation);
                 if (required == null) return null;
             }
+            var keysList2 = ListTraversal.randomAccess(this.keys);
+            Object[] keysElements2 = ListTraversal.elements(keysList2);
             for (int i = 1; i < this.initial.length; i++) {
                 long keep = Math.max(0, this.initial[i] - (end.inventory[i] - this.reserves[i]));
-                if (keep > required.get(this.keys.get(i))) required.set(this.keys.get(i), keep);
+                if (keep > required.get(ListTraversal.get(keysList2, keysElements2, i)))
+                    required.set(ListTraversal.get(keysList2, keysElements2, i), keep);
             }
             var trimmed = candidate.withContents(required, new KeyCounter(), new KeyCounter(), times, this.calculation);
             trimmed.recordDispatchOrder(candidate.dispatchOrder());
@@ -267,15 +295,18 @@ final class CraftingStockConversion {
         }
 
         void compile(Map<AEKey, Integer> indices) {
-            var entries = new ArrayList<>(this.inputs.keySet());
+            var entries = new ObjectArrayList<>(this.inputs.keySet());
             for (var key : this.outputs.keySet()) if (this.inputs.get(key) == 0) entries.add(key);
             this.keys = new int[entries.size()];
             this.in = new long[entries.size()];
             this.out = new long[entries.size()];
-            for (int i = 0; i < entries.size(); i++) {
-                this.keys[i] = indices.get(entries.get(i));
-                this.in[i] = this.inputs.get(entries.get(i));
-                this.out[i] = this.outputs.get(entries.get(i));
+            var entriesList = entries;
+            Object[] entriesElements = entriesList.elements();
+            int entriesSize = entriesList.size();
+            for (int i = 0; i < entriesSize; i++) {
+                this.keys[i] = indices.get((((AEKey) entriesElements[i])));
+                this.in[i] = this.inputs.get((((AEKey) entriesElements[i])));
+                this.out[i] = this.outputs.get((((AEKey) entriesElements[i])));
             }
         }
 
@@ -287,7 +318,7 @@ final class CraftingStockConversion {
             return maximum;
         }
 
-        @Nullable long[] run(long[] inventory, long times) {
+        long[] run(long[] inventory, long times) {
             var result = inventory.clone();
             try {
                 for (int i = 0; i < this.keys.length; i++) {

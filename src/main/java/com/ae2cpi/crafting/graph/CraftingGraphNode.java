@@ -5,6 +5,8 @@ import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
 import appeng.api.stacks.KeyCounter;
 import com.ae2cpi.crafting.KeyAmounts;
+import com.ae2cpi.crafting.KeyCounterOps;
+import com.ae2cpi.util.ListTraversal;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectList;
 import it.unimi.dsi.fastutil.objects.ObjectLists;
@@ -170,7 +172,7 @@ public class CraftingGraphNode {
             return null;
         }
         var result = new KeyCounter();
-        result.addAll(this.plannedBoundaryDemands);
+        KeyCounterOps.addAll(result, this.plannedBoundaryDemands);
         return result;
     }
 
@@ -182,7 +184,12 @@ public class CraftingGraphNode {
     public void resetPlanningAmounts() {
         this.demandAmount = 0;
         this.craftTimes = 0;
-        for (var edge : inputs) edge.resetPlanning();
+        var edgeList = ListTraversal.randomAccess(inputs);
+        Object[] edgeElements = ListTraversal.elements(edgeList);
+        for (int edgeIndex = 0, edgeCount = edgeList.size(); edgeIndex < edgeCount; edgeIndex++) {
+            var edge = ListTraversal.get(edgeList, edgeElements, edgeIndex);
+            edge.resetPlanning();
+        }
     }
 
     public int getLocalComponentId() {

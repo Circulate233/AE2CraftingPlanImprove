@@ -1,6 +1,8 @@
 package com.ae2cpi.crafting.graph;
 
 import appeng.api.stacks.AEKey;
+import com.ae2cpi.util.ListTraversal;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -16,12 +18,22 @@ final class CraftingGraphTopologyTest {
         var keys = List.of(mock(AEKey.class), mock(AEKey.class), mock(AEKey.class));
         for (int mask = 0; mask < 512; mask++) {
             var graph = new CraftingGraph();
-            var nodes = keys.stream().map(key -> addNode(graph, key)).toList();
+            var nodes = new ObjectArrayList<CraftingGraphNode>(keys.size());
+            var keyList = ListTraversal.randomAccess(keys);
+            Object[] keyElements = ListTraversal.elements(keyList);
+            for (int keyIndex = 0, keyCount = keyList.size(); keyIndex < keyCount; keyIndex++) {
+                var key = ListTraversal.get(keyList, keyElements, keyIndex);
+                nodes.add(addNode(graph, key));
+            }
             boolean[][] reachable = new boolean[3][3];
+            var nodesList = nodes;
+            Object[] nodesElements = nodesList.elements();
             for (int i = 0; i < 3; i++) {
+                var nodesList2 = nodes;
+                Object[] nodesElements2 = nodesList2.elements();
                 for (int j = 0; j < 3; j++) {
                     if ((mask & (1 << (3 * i + j))) != 0) {
-                        connect(nodes.get(i), nodes.get(j));
+                        connect(((CraftingGraphNode) nodesElements[i]), ((CraftingGraphNode) nodesElements2[j]));
                         reachable[i][j] = true;
                     }
                 }
@@ -37,11 +49,15 @@ final class CraftingGraphTopologyTest {
             var order = topology.getTopologicalOrder();
             assertEquals(3, order.size());
             assertEquals(Integer.bitCount(mask), graph.getEdgeCount());
+            var nodesList3 = nodes;
+            Object[] nodesElements3 = nodesList3.elements();
             for (int i = 0; i < 3; i++) {
-                var source = nodes.get(i);
+                var source = ((CraftingGraphNode) nodesElements3[i]);
                 assertEquals(reachable[i][i], topology.isCyclic(source), "graph mask " + mask);
+                var nodesList4 = nodes;
+                Object[] nodesElements4 = nodesList4.elements();
                 for (int j = 0; j < 3; j++) {
-                    var target = nodes.get(j);
+                    var target = ((CraftingGraphNode) nodesElements4[j]);
                     if (i != j && topology.isCondensed()) {
                         assertEquals(reachable[i][j] && reachable[j][i],
                             topology.getComponentId(source) == topology.getComponentId(target), "graph mask " + mask);

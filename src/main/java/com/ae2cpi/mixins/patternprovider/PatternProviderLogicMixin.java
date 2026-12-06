@@ -6,6 +6,8 @@ import appeng.helpers.patternprovider.PatternProviderLogicHost;
 import com.ae2cpi.AE2CPIItems;
 import com.ae2cpi.crafting.PseudoPatternDetails;
 import com.ae2cpi.upgrade.PatternProviderUpgradeHost;
+import com.ae2cpi.util.ListTraversal;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -26,7 +28,14 @@ public abstract class PatternProviderLogicMixin {
     private void ae2cpi$wrapProcessingPatterns(CallbackInfoReturnable<List<IPatternDetails>> cir) {
         if (this.host instanceof PatternProviderUpgradeHost upgradeHost
             && upgradeHost.ae2cpi$getUpgrades().isInstalled(AE2CPIItems.PSEUDO_CRAFTING_CARD.get())) {
-            cir.setReturnValue(cir.getReturnValue().stream().map(PseudoPatternDetails::wrap).toList());
+            var wrapped = new ObjectArrayList<IPatternDetails>(cir.getReturnValue().size());
+            var patternList = ListTraversal.randomAccess(cir.getReturnValue());
+            Object[] patternElements = ListTraversal.elements(patternList);
+            for (int patternIndex = 0, patternCount = patternList.size(); patternIndex < patternCount; patternIndex++) {
+                var pattern = ListTraversal.get(patternList, patternElements, patternIndex);
+                wrapped.add(PseudoPatternDetails.wrap(pattern));
+            }
+            cir.setReturnValue(List.copyOf(wrapped));
         }
     }
 

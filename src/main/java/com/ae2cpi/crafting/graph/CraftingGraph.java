@@ -2,6 +2,7 @@ package com.ae2cpi.crafting.graph;
 
 import appeng.api.crafting.IPatternDetails;
 import appeng.api.stacks.AEKey;
+import com.ae2cpi.util.ListTraversal;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectMap;
@@ -32,8 +33,6 @@ public class CraftingGraph {
     private CraftingGraphTopology topology;
     private Object2ObjectMap<AEKey, CraftingGraphNode> nodeByWhat;
     private boolean alternatives;
-    private boolean requiresLegacyFallback;
-    private boolean attemptRequiresLegacyFallback;
     private ObjectSet<AEKey> snapshotKeys;
 
     @Nullable
@@ -78,9 +77,15 @@ public class CraftingGraph {
     public synchronized ObjectSet<AEKey> getSnapshotKeys() {
         if (snapshotKeys == null) {
             var keys = new ObjectOpenHashSet<AEKey>();
-            for (var node : nodesInCreationOrder) {
+            var nodeList = ListTraversal.randomAccess(nodesInCreationOrder);
+            Object[] nodeElements = ListTraversal.elements(nodeList);
+            for (int nodeIndex = 0, nodeCount = nodeList.size(); nodeIndex < nodeCount; nodeIndex++) {
+                var node = ListTraversal.get(nodeList, nodeElements, nodeIndex);
                 keys.add(node.getWhat());
-                for (var edge : node.getInputs()) {
+                var edgeList = ListTraversal.randomAccess(node.getInputs());
+                Object[] edgeElements = ListTraversal.elements(edgeList);
+                for (int edgeIndex = 0, edgeCount2 = edgeList.size(); edgeIndex < edgeCount2; edgeIndex++) {
+                    var edge = ListTraversal.get(edgeList, edgeElements, edgeIndex);
                     keys.add(edge.inputKey());
                 }
             }
@@ -95,18 +100,6 @@ public class CraftingGraph {
 
     public boolean hasAlternatives() {
         return alternatives;
-    }
-
-    public boolean requiresLegacyFallback() {
-        return requiresLegacyFallback || attemptRequiresLegacyFallback;
-    }
-
-    void requireLegacyFallbackForAttempt() {
-        attemptRequiresLegacyFallback = true;
-    }
-
-    public void requireLegacyFallback() {
-        requiresLegacyFallback = true;
     }
 
     /**
@@ -136,7 +129,10 @@ public class CraftingGraph {
             return node != null && topology.isCyclic(node);
         }
         if (cyclicKeys.isEmpty()) {
-            for (var node : nodesInCreationOrder) {
+            var nodeList2 = ListTraversal.randomAccess(nodesInCreationOrder);
+            Object[] nodeElements2 = ListTraversal.elements(nodeList2);
+            for (int nodeIndex2 = 0, nodeCount2 = nodeList2.size(); nodeIndex2 < nodeCount2; nodeIndex2++) {
+                var node = ListTraversal.get(nodeList2, nodeElements2, nodeIndex2);
                 if (topology.isCyclic(node)) {
                     cyclicKeys.add(node.getWhat());
                 }
@@ -179,7 +175,10 @@ public class CraftingGraph {
     public CraftingGraphNode getNodeFor(AEKey what) {
         if (nodeByWhat == null) {
             nodeByWhat = new Object2ObjectOpenHashMap<>();
-            for (var node : nodesInCreationOrder) {
+            var nodeList3 = ListTraversal.randomAccess(nodesInCreationOrder);
+            Object[] nodeElements3 = ListTraversal.elements(nodeList3);
+            for (int nodeIndex3 = 0, nodeCount3 = nodeList3.size(); nodeIndex3 < nodeCount3; nodeIndex3++) {
+                var node = ListTraversal.get(nodeList3, nodeElements3, nodeIndex3);
                 nodeByWhat.putIfAbsent(node.getWhat(), node);
             }
         }
@@ -191,12 +190,14 @@ public class CraftingGraph {
      * and creation order are structural and kept; every mutable demand/seed/component marker is cleared.
      */
     public void resetForReuse() {
-        for (var node : nodesInCreationOrder) {
+        var nodeList4 = ListTraversal.randomAccess(nodesInCreationOrder);
+        Object[] nodeElements4 = ListTraversal.elements(nodeList4);
+        for (int nodeIndex4 = 0, nodeCount4 = nodeList4.size(); nodeIndex4 < nodeCount4; nodeIndex4++) {
+            var node = ListTraversal.get(nodeList4, nodeElements4, nodeIndex4);
             node.resetPlanningAmounts();
             node.setLocalComponentId(-1);
             node.clearPlannedBoundaryDemands();
         }
-        attemptRequiresLegacyFallback = false;
         localComponentPlans.clear();
         sccPlans.clear();
         localUnitPlans.clear();

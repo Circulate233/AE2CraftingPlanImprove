@@ -5,8 +5,8 @@ import appeng.api.networking.crafting.ICraftingPlan;
 import appeng.api.networking.crafting.ICraftingProvider;
 import appeng.api.stacks.GenericStack;
 import appeng.api.stacks.KeyCounter;
+import com.ae2cpi.crafting.KeyCounterOps;
 import com.ae2cpi.crafting.TemporaryProviderPlan;
-
 import java.util.List;
 import java.util.Map;
 
@@ -15,8 +15,8 @@ public record ForceCraftingPlanView(ICraftingPlan delegate, KeyCounter waitingFo
 
     public ForceCraftingPlanView {
         var copy = new KeyCounter();
-        copy.addAll(delegate.emittedItems());
-        copy.addAll(waitingFor);
+        KeyCounterOps.addAll(copy, delegate.emittedItems());
+        KeyCounterOps.addAll(copy, waitingFor);
         waitingFor = copy;
     }
 

@@ -6,9 +6,9 @@ import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
 import appeng.crafting.execution.InputTemplate;
 import com.ae2cpi.crafting.inv.ICraftingInventory;
+import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import net.minecraft.world.level.Level;
 
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
 
@@ -23,7 +23,7 @@ public final class CraftingCpuTemplates {
                                                                 IPatternDetails.IInput input, Level level) {
         return () -> new Iterator<>() {
             private final GenericStack[] possibleInputs = input.getPossibleInputs();
-            private final HashSet<FuzzyInputKey> checkedInputs = new HashSet<>();
+            private final ObjectOpenHashSet<FuzzyInputKey> checkedInputs = new ObjectOpenHashSet<>();
             private int possibleInputIndex;
             private Iterator<AEKey> fuzzyIterator;
             private long fuzzyAmount;

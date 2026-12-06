@@ -14,6 +14,21 @@ public final class CraftingAttemptMetrics {
     private final AtomicLong localSccs = new AtomicLong();
     private final AtomicLong graphCalculationNanos = new AtomicLong();
     private final AtomicLong displayMaterializationNanos = new AtomicLong();
+    private final AtomicLong staticComponentPlans = new AtomicLong();
+    private final AtomicLong localFixedBatches = new AtomicLong();
+    private final AtomicLong nativePatternPlans = new AtomicLong();
+
+    void recordStaticComponentPlan() {
+        staticComponentPlans.incrementAndGet();
+    }
+
+    void recordLocalFixedBatch() {
+        localFixedBatches.incrementAndGet();
+    }
+
+    void recordNativePatternPlan() {
+        nativePatternPlans.incrementAndGet();
+    }
 
     void recordLocalPatternPlan() {
         localPatternPlans.incrementAndGet();
@@ -52,7 +67,10 @@ public final class CraftingAttemptMetrics {
             nativeSccs.get(),
             localSccs.get(),
             graphCalculationNanos.get(),
-            displayMaterializationNanos.get());
+            displayMaterializationNanos.get(),
+            staticComponentPlans.get(),
+            localFixedBatches.get(),
+            nativePatternPlans.get());
     }
 
     public record Snapshot(long wholeFallbacks,
@@ -62,6 +80,9 @@ public final class CraftingAttemptMetrics {
                            long nativeSccs,
                            long localSccs,
                            long graphCalculationNanos,
-                           long displayMaterializationNanos) {
+                           long displayMaterializationNanos,
+                           long staticComponentPlans,
+                           long localFixedBatches,
+                           long nativePatternPlans) {
     }
 }

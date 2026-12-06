@@ -21,8 +21,8 @@ package com.ae2cpi.crafting.inv;
 import appeng.api.config.FuzzyMode;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.KeyCounter;
+import com.ae2cpi.crafting.KeyCounterOps;
 import com.google.common.collect.Iterables;
-
 import java.util.Collection;
 import java.util.Map;
 
@@ -57,7 +57,8 @@ public class NetworkCraftingSimulationState extends CraftingSimulationState {
 
     private static KeyCounter fullSnapshot(KeyCounter cachedInventory) {
         var result = new KeyCounter();
-        for (var entry : cachedInventory) {
+        for (var entryIterator = KeyCounterOps.fastIterator(cachedInventory); entryIterator.hasNext(); ) {
+            var entry = entryIterator.next();
             if (entry.getLongValue() > 0) {
                 result.add(entry.getKey(), entry.getLongValue());
             }

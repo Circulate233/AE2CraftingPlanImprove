@@ -26,9 +26,9 @@ import appeng.crafting.execution.InputTemplate;
 import com.ae2cpi.crafting.inv.ChildCraftingSimulationState;
 import com.ae2cpi.crafting.inv.CraftingSimulationState;
 import com.ae2cpi.crafting.inv.ICraftingInventory;
+import com.ae2cpi.util.ListTraversal;
 import com.google.common.math.LongMath;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
-import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
 
@@ -128,8 +128,11 @@ public class CraftingTreeNode {
             this.nodes = new ObjectArrayList<>();
 
             var patterns = this.job.getCraftingFor(this.what);
-            for (int i = 0, size = patterns.size(); i < size; i++) {
-                var details = patterns.get(i);
+            var patternsList = ListTraversal.randomAccess(patterns);
+            Object[] patternsElements = ListTraversal.elements(patternsList);
+            int patternsSize = patternsList.size();
+            for (int i = 0, size = patternsSize; i < size; i++) {
+                var details = ListTraversal.get(patternsList, patternsElements, i);
                 if (this.parent == null || this.parent.notRecursive(details)) {
                     this.nodes.add(new CraftingTreeProcess(job, details, this));
                 }
@@ -240,8 +243,11 @@ public class CraftingTreeNode {
         if (!isTopLevelRequestedOutput()) {
             // Templates: must copy before using!
             var templates = getValidItemTemplates(inv);
-            for (int i = 0, size = templates.size(); i < size; i++) {
-                var template = templates.get(i);
+            var templatesList = ListTraversal.randomAccess(templates);
+            Object[] templatesElements = ListTraversal.elements(templatesList);
+            int templatesSize = templatesList.size();
+            for (int i = 0, size = templatesSize; i < size; i++) {
+                var template = ListTraversal.get(templatesList, templatesElements, i);
                 long extracted = CraftingCpuTemplates.extractTemplates(inv, template, requestedAmount);
 
                 if (extracted > 0) {
@@ -258,8 +264,11 @@ public class CraftingTreeNode {
 
             if (requestedAmount > 0 && canUsePseudoInputs()) {
                 templates = getValidItemTemplates(inv);
-                for (int i = 0, size = templates.size(); i < size; i++) {
-                    var template = templates.get(i);
+                var templatesList2 = ListTraversal.randomAccess(templates);
+                Object[] templatesElements2 = ListTraversal.elements(templatesList2);
+                int templatesSize2 = templatesList2.size();
+                for (int i = 0, size = templatesSize2; i < size; i++) {
+                    var template = ListTraversal.get(templatesList2, templatesElements2, i);
                     long extracted = extractPseudoTemplates(inv, template, requestedAmount);
                     if (extracted <= 0) {
                         continue;
@@ -291,16 +300,23 @@ public class CraftingTreeNode {
         buildChildPatterns();
         long totalRequestedItems = getTotalRequestedItems(requestedAmount);
         if (!this.nodes.isEmpty()) {
-            for (int i = 0, size = this.nodes.size(); i < size; i++) {
-                var pro = this.nodes.get(i);
-                totalRequestedItems = requestCraftingBranch(inv, pro, totalRequestedItems);
-                if (totalRequestedItems <= 0) {
-                    break;
-                }
-            }
-            if (totalRequestedItems <= 0) {
+            if (this.job.isLocalUnitMode() && this.job.canUseMissingItems() && this.nodes.size() == 1
+                && this.nodes.getFirst().canPlanFixedBatch()) {
+                // Fixed nodes inside a compatibility SCC still use bulk arithmetic. There is no recipe choice
+                // or returned-input lifetime to discover by recursively probing the same subtree first.
+                this.job.recordLocalFixedBatch();
+                requestMissingBranch(inv, this.nodes.getFirst(), totalRequestedItems);
                 return;
             }
+            var nodesList = this.nodes;
+            Object[] nodesElements = nodesList.elements();
+            int nodesSize = nodesList.size();
+            for (int i = 0, size = nodesSize; i < size; i++) {
+                var pro = (((CraftingTreeProcess) nodesElements[i]));
+                totalRequestedItems = requestCraftingBranch(inv, pro, totalRequestedItems);
+                if (totalRequestedItems <= 0) break;
+            }
+            if (totalRequestedItems <= 0) return;
         }
 
         if (totalRequestedItems > 0 && this.job.canUseMissingItems() && !this.nodes.isEmpty()) {
@@ -320,8 +336,11 @@ public class CraftingTreeNode {
     private void requestMissingBranches(CraftingSimulationState inv, long totalRequestedItems)
         throws CraftBranchFailure, InterruptedException {
         boolean requestedAnyBranch = false;
-        for (int i = 0, size = this.nodes.size(); i < size; i++) {
-            var pro = this.nodes.get(i);
+        var nodesList2 = this.nodes;
+        Object[] nodesElements2 = nodesList2.elements();
+        int nodesSize2 = nodesList2.size();
+        for (int i = 0, size = nodesSize2; i < size; i++) {
+            var pro = (((CraftingTreeProcess) nodesElements2[i]));
             if (pro.getInputCount(this.what) >= pro.getOutputCount(this.what)) {
                 continue;
             }
@@ -370,6 +389,18 @@ public class CraftingTreeNode {
         this.job.handlePausing();
 
         if (this.job.interceptLocalBoundaryAvailability(this.what)) {
+            if (!this.canEmit && this.job.getCraftingFor(this.what).isEmpty()) {
+                long available = 0;
+                var templateList = ListTraversal.randomAccess(getValidItemTemplates(inv));
+                Object[] templateElements = ListTraversal.elements(templateList);
+                for (int templateIndex = 0, templateCount = templateList.size(); templateIndex < templateCount; templateIndex++) {
+                    var template = ListTraversal.get(templateList, templateElements, templateIndex);
+                    available = LongMath.saturatedAdd(available,
+                        CraftingCpuTemplates.extractTemplates(inv, template, maxAmount - available));
+                    if (available >= maxAmount) break;
+                }
+                return available;
+            }
             return maxAmount;
         }
 
@@ -483,8 +514,11 @@ public class CraftingTreeNode {
         if (!isTopLevelRequestedOutput()) {
             var intermediateFinalOutputMarker = this.job.getIntermediateFinalOutputMarker();
             var templates = getValidItemTemplates(inv);
-            for (int i = 0, size = templates.size(); i < size; i++) {
-                var template = templates.get(i);
+            var templatesList3 = ListTraversal.randomAccess(templates);
+            Object[] templatesElements3 = ListTraversal.elements(templatesList3);
+            int templatesSize3 = templatesList3.size();
+            for (int i = 0, size = templatesSize3; i < size; i++) {
+                var template = ListTraversal.get(templatesList3, templatesElements3, i);
                 long extracted = CraftingCpuTemplates.extractTemplates(inv, template, maxAmount - available);
                 available = LongMath.saturatedAdd(available, extracted);
                 this.job.addIntermediateFinalOutputInput(template.key(),
@@ -495,8 +529,11 @@ public class CraftingTreeNode {
             }
             if (available < maxAmount && canUsePseudoInputs()) {
                 templates = getValidItemTemplates(inv);
-                for (int i = 0, size = templates.size(); i < size; i++) {
-                    var template = templates.get(i);
+                var templatesList4 = ListTraversal.randomAccess(templates);
+                Object[] templatesElements4 = ListTraversal.elements(templatesList4);
+                int templatesSize4 = templatesList4.size();
+                for (int i = 0, size = templatesSize4; i < size; i++) {
+                    var template = ListTraversal.get(templatesList4, templatesElements4, i);
                     long extracted = extractPseudoTemplates(inv, template, maxAmount - available);
                     available = LongMath.saturatedAdd(available, extracted);
                     if (available >= maxAmount) {
@@ -535,8 +572,11 @@ public class CraftingTreeNode {
 
         buildChildPatterns();
         long totalRequestedItems = getTotalRequestedItems(maxAmount - available);
-        for (int i = 0, size = this.nodes.size(); i < size; i++) {
-            var pro = this.nodes.get(i);
+        var nodesList3 = this.nodes;
+        Object[] nodesElements3 = nodesList3.elements();
+        int nodesSize3 = nodesList3.size();
+        for (int i = 0, size = nodesSize3; i < size; i++) {
+            var pro = (((CraftingTreeProcess) nodesElements3[i]));
             if (!pro.possible || totalRequestedItems <= 0) {
                 continue;
             }
@@ -706,8 +746,11 @@ public class CraftingTreeNode {
     int getDepth() {
         int depth = 1;
         if (this.nodes != null) {
-            for (int i = 0, size = this.nodes.size(); i < size; i++) {
-                var pro = this.nodes.get(i);
+            var nodesList4 = this.nodes;
+            Object[] nodesElements4 = nodesList4.elements();
+            int nodesSize4 = nodesList4.size();
+            for (int i = 0, size = nodesSize4; i < size; i++) {
+                var pro = (((CraftingTreeProcess) nodesElements4[i]));
                 depth = Math.max(depth, 1 + pro.getDepth());
             }
         }
@@ -717,8 +760,11 @@ public class CraftingTreeNode {
     long getNodeCount() {
         long tot = 1;
         if (this.nodes != null) {
-            for (int i = 0, size = this.nodes.size(); i < size; i++) {
-                var pro = this.nodes.get(i);
+            var nodesList5 = this.nodes;
+            Object[] nodesElements5 = nodesList5.elements();
+            int nodesSize5 = nodesList5.size();
+            for (int i = 0, size = nodesSize5; i < size; i++) {
+                var pro = (((CraftingTreeProcess) nodesElements5[i]));
                 tot = LongMath.saturatedAdd(tot, pro.getNodeCount());
             }
         }
@@ -732,8 +778,11 @@ public class CraftingTreeNode {
         if (this.nodes.size() > 1) {
             return true;
         }
-        for (int i = 0, size = this.nodes.size(); i < size; i++) {
-            var pro = this.nodes.get(i);
+        var nodesList6 = this.nodes;
+        Object[] nodesElements6 = nodesList6.elements();
+        int nodesSize6 = nodesList6.size();
+        for (int i = 0, size = nodesSize6; i < size; i++) {
+            var pro = (((CraftingTreeProcess) nodesElements6[i]));
             if (pro.hasMultiplePaths()) {
                 return true;
             }
@@ -744,8 +793,11 @@ public class CraftingTreeNode {
     void resetPossible() {
         this.recursiveDisplayNodesInitialized = false;
         if (this.nodes != null) {
-            for (int i = 0, size = this.nodes.size(); i < size; i++) {
-                var pro = this.nodes.get(i);
+            var nodesList7 = this.nodes;
+            Object[] nodesElements7 = nodesList7.elements();
+            int nodesSize7 = nodesList7.size();
+            for (int i = 0, size = nodesSize7; i < size; i++) {
+                var pro = (((CraftingTreeProcess) nodesElements7[i]));
                 pro.resetPossible();
             }
         }
@@ -758,8 +810,11 @@ public class CraftingTreeNode {
     long getPatternNodeCount() {
         long total = this.nodes == null ? 0 : this.nodes.size();
         if (this.nodes != null) {
-            for (int i = 0, size = this.nodes.size(); i < size; i++) {
-                var pro = this.nodes.get(i);
+            var nodesList8 = this.nodes;
+            Object[] nodesElements8 = nodesList8.elements();
+            int nodesSize8 = nodesList8.size();
+            for (int i = 0, size = nodesSize8; i < size; i++) {
+                var pro = (((CraftingTreeProcess) nodesElements8[i]));
                 total = LongMath.saturatedAdd(total, pro.getPatternNodeCount());
             }
         }
@@ -777,8 +832,11 @@ public class CraftingTreeNode {
         if (this.nodes == null) {
             return null;
         }
-        for (int i = 0, size = this.nodes.size(); i < size; i++) {
-            var process = this.nodes.get(i);
+        var nodesList9 = this.nodes;
+        Object[] nodesElements9 = nodesList9.elements();
+        int nodesSize9 = nodesList9.size();
+        for (int i = 0, size = nodesSize9; i < size; i++) {
+            var process = (((CraftingTreeProcess) nodesElements9[i]));
             for (CraftingTreeNode node : process.getNodes().keySet()) {
                 var found = node.findDisplayNodeFor(key, false);
                 if (found != null) {
@@ -833,8 +891,11 @@ public class CraftingTreeNode {
         }
         if (this.nodes != null && recursiveDisplayAmount > 0 && !this.recursiveDisplayNodesInitialized) {
             this.recursiveDisplayNodesInitialized = true;
-            for (int i = 0, size = this.nodes.size(); i < size; i++) {
-                var process = this.nodes.get(i);
+            var nodesList10 = this.nodes;
+            Object[] nodesElements10 = nodesList10.elements();
+            int nodesSize10 = nodesList10.size();
+            for (int i = 0, size = nodesSize10; i < size; i++) {
+                var process = (((CraftingTreeProcess) nodesElements10[i]));
                 long outputCount = process.getOutputCount(this.what);
                 if (outputCount <= 0) {
                     continue;

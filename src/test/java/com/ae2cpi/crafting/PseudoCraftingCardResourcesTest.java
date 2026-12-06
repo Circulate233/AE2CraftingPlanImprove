@@ -2,6 +2,7 @@ package com.ae2cpi.crafting;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -21,7 +22,8 @@ class PseudoCraftingCardResourcesTest {
     @Test
     void registersAllRequiredPatternProviderMixins() throws IOException {
         var mixins = readJson("ae2cpi.mixins.json").getAsJsonArray("mixins");
-        var names = mixins.asList().stream().map(element -> element.getAsString()).toList();
+        var names = new ObjectArrayList<String>(mixins.size());
+        for (var element : mixins) names.add(element.getAsString());
 
         assertTrue(names.contains("patternprovider.PatternProviderBlockEntityMixin"));
         assertTrue(names.contains("patternprovider.PatternProviderPartMixin"));

@@ -12,6 +12,8 @@ import appeng.api.stacks.GenericStack;
 import appeng.api.stacks.KeyCounter;
 import appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern;
 import com.ae2cpi.crafting.inv.NetworkCraftingSimulationState;
+import com.ae2cpi.util.ListTraversal;
+import com.ae2cpi.util.MapTraversal;
 import net.minecraft.core.NonNullList;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.gametest.framework.GameTest;
@@ -91,8 +93,17 @@ public final class CraftingAssemblerRuntimeTests {
             "the output arrival ledger omitted grid remainders: " + plan.intermediateFinalOutputAmount());
         var metadata = plan.requestMetadata().get(5, java.util.concurrent.TimeUnit.SECONDS).graph().orElseThrow();
         helper.assertTrue(metadata.requestedAmount() == 1000, "the displayed request differs from the executable plan");
-        helper.assertTrue(metadata.nodes().getFirst().localDisplay().processes().getFirst().inputs().stream()
-            .anyMatch(input -> input.output().equals(carrot) && input.amount() == 1000),
+        boolean hasActualInput = false;
+        var inputList = ListTraversal.randomAccess(metadata.nodes().getFirst().localDisplay().processes().getFirst().inputs());
+        Object[] inputElements = ListTraversal.elements(inputList);
+        for (int inputIndex = 0, inputCount = inputList.size(); inputIndex < inputCount; inputIndex++) {
+            var input = ListTraversal.get(inputList, inputElements, inputIndex);
+            if (input.output().equals(carrot) && input.amount() == 1000) {
+                hasActualInput = true;
+                break;
+            }
+        }
+        helper.assertTrue(hasActualInput,
             "metadata did not retain the actual substituted input allocation");
         helper.succeed();
     }
@@ -118,19 +129,44 @@ public final class CraftingAssemblerRuntimeTests {
             CraftingAssemblerRuntimeTests.class.getClassLoader(), new Class<?>[]{ICraftingSimulationRequester.class},
             (proxy, method, args) -> { throw new AssertionError("Unexpected requester call: " + method); });
         var inventory = new KeyCounter();
-        stock.forEach(inventory::set);
+        for (var iterator = MapTraversal.fastIterator(stock); iterator.hasNext(); ) {
+            var entry = iterator.next();
+            inventory.set(entry.getKey(), entry.getValue());
+        }
         return new ImprovedCraftingCalculation(level, grid, requester, new GenericStack(output, amount),
             CalculationStrategy.REPORT_MISSING_ITEMS, CraftingPerformanceListener.NOOP, null, () -> {},
             new NetworkCraftingSimulationState(inventory));
     }
 
     private static IPatternDetails processing(List<GenericStack> inputs, List<GenericStack> outputs) {
-        var slots = inputs.stream().map(stack -> new IPatternDetails.IInput() {
-            @Override public GenericStack[] getPossibleInputs() { return new GenericStack[]{stack}; }
-            @Override public long getMultiplier() { return 1; }
-            @Override public boolean isValid(AEKey key, Level level) { return stack.what().equals(key); }
-            @Override public AEKey getRemainingKey(AEKey key) { return null; }
-        }).toArray(IPatternDetails.IInput[]::new);
+        inputs = ListTraversal.randomAccess(inputs);
+        var slots = new IPatternDetails.IInput[inputs.size()];
+        var inputsList = ListTraversal.randomAccess(inputs);
+        Object[] inputsElements = ListTraversal.elements(inputsList);
+        for (int slot = 0; slot < slots.length; slot++) {
+            var stack = ListTraversal.get(inputsList, inputsElements, slot);
+            slots[slot] = new IPatternDetails.IInput() {
+                @Override
+                public GenericStack[] getPossibleInputs() {
+                    return new GenericStack[]{stack};
+                }
+
+                @Override
+                public long getMultiplier() {
+                    return 1;
+                }
+
+                @Override
+                public boolean isValid(AEKey key, Level level) {
+                    return stack.what().equals(key);
+                }
+
+                @Override
+                public AEKey getRemainingKey(AEKey key) {
+                    return null;
+                }
+            };
+        }
         return new IPatternDetails() {
             @Override public AEItemKey getDefinition() { return AEItemKey.of(Items.PAPER); }
             @Override public IInput[] getInputs() { return slots; }
@@ -331,7 +367,8 @@ public final class CraftingAssemblerRuntimeTests {
         @Override
         public void fillCraftingGrid(KeyCounter[] table, CraftingGridAccessor grid) {
             for (int i = 0; i < table.length; i++) {
-                for (var entry : table[i]) {
+                for (var entryIterator = KeyCounterOps.fastIterator(table[i]); entryIterator.hasNext(); ) {
+                    var entry = entryIterator.next();
                     if (entry.getLongValue() > 0) {
                         grid.set(i, ((AEItemKey) entry.getKey()).toStack());
                         table[i].remove(entry.getKey(), 1);

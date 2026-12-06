@@ -2,15 +2,16 @@ package com.ae2cpi.network;
 
 import appeng.api.stacks.GenericStack;
 import com.ae2cpi.AE2CraftingPlanImprove;
+import com.ae2cpi.util.ListTraversal;
 import io.netty.handler.codec.DecoderException;
 import io.netty.handler.codec.EncoderException;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 import org.jetbrains.annotations.NotNull;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
@@ -73,7 +74,7 @@ public record StartTemporaryPseudoCraftingPayload(int containerId, List<GenericS
             throw new DecoderException(name + " count exceeds limit: " + size);
         }
 
-        var stacks = new ArrayList<GenericStack>(size);
+        var stacks = new ObjectArrayList<GenericStack>(size);
         for (int i = 0; i < size; i++) {
             var stack = GenericStack.readBuffer(buffer);
             if (stack == null) {
@@ -87,7 +88,10 @@ public record StartTemporaryPseudoCraftingPayload(int containerId, List<GenericS
 
     private static void writeStacks(RegistryFriendlyByteBuf buffer, List<GenericStack> stacks) {
         buffer.writeVarInt(stacks.size());
-        for (var stack : stacks) {
+        var stackList = ListTraversal.randomAccess(stacks);
+        Object[] stackElements = ListTraversal.elements(stackList);
+        for (int stackIndex = 0, stackCount = stackList.size(); stackIndex < stackCount; stackIndex++) {
+            var stack = ListTraversal.get(stackList, stackElements, stackIndex);
             GenericStack.writeBuffer(stack, buffer);
         }
     }
@@ -101,8 +105,11 @@ public record StartTemporaryPseudoCraftingPayload(int containerId, List<GenericS
         if (requireNonEmpty && stacks.isEmpty()) {
             throw new IllegalArgumentException(name + " must not be empty");
         }
-        for (int i = 0; i < stacks.size(); i++) {
-            validateStack(stacks.get(i), name, i);
+        var stacksList = ListTraversal.randomAccess(stacks);
+        Object[] stacksElements = ListTraversal.elements(stacksList);
+        int stacksSize = stacksList.size();
+        for (int i = 0; i < stacksSize; i++) {
+            validateStack(ListTraversal.get(stacksList, stacksElements, i), name, i);
         }
         return List.copyOf(stacks);
     }

@@ -7,6 +7,7 @@ import appeng.api.networking.security.IActionSource;
 import appeng.api.stacks.KeyCounter;
 import appeng.api.storage.MEStorage;
 import appeng.crafting.execution.CraftingCpuLogic;
+import com.ae2cpi.crafting.KeyCounterOps;
 
 public final class ForceCraftingCpuHelper {
     private ForceCraftingCpuHelper() {
@@ -17,7 +18,7 @@ public final class ForceCraftingCpuHelper {
         var remainingMissing = new KeyCounter();
         var extractedItems = new KeyCounter();
         var cpuBaseline = new KeyCounter();
-        cpuBaseline.addAll(cpu.getInventory().list);
+        KeyCounterOps.addAll(cpuBaseline, cpu.getInventory().list);
         var storage = grid.getStorageService().getInventory();
         try {
             extract(plan.usedItems(), storage, cpu, source, remainingMissing, extractedItems);
@@ -31,7 +32,8 @@ public final class ForceCraftingCpuHelper {
 
     private static void extract(KeyCounter requested, MEStorage storage, CraftingCpuLogic cpu,
                                 IActionSource source, KeyCounter remainingMissing, KeyCounter extractedItems) {
-        for (var entry : requested) {
+        for (var entryIterator = KeyCounterOps.fastIterator(requested); entryIterator.hasNext(); ) {
+            var entry = entryIterator.next();
             var what = entry.getKey();
             long requestedAmount = entry.getLongValue();
             long extracted = storage.extract(what, requestedAmount, Actionable.MODULATE, source);
@@ -47,7 +49,8 @@ public final class ForceCraftingCpuHelper {
 
     private static void rollback(MEStorage storage, CraftingCpuLogic cpu, IActionSource source,
                                  KeyCounter extractedItems, KeyCounter cpuBaseline) {
-        for (var entry : extractedItems) {
+        for (var entryIterator2 = KeyCounterOps.fastIterator(extractedItems); entryIterator2.hasNext(); ) {
+            var entry = entryIterator2.next();
             var what = entry.getKey();
             long current = cpu.getInventory().extract(what, Long.MAX_VALUE, Actionable.SIMULATE);
             long ownedAmount = Math.clamp(current - cpuBaseline.get(what), 0, entry.getLongValue());

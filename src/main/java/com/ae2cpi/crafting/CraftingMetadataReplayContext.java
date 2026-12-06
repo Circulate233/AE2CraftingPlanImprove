@@ -3,13 +3,13 @@ package com.ae2cpi.crafting;
 import appeng.api.crafting.IPatternDetails;
 import appeng.api.networking.crafting.CalculationStrategy;
 import appeng.api.networking.crafting.ICraftingProvider;
-import appeng.api.stacks.GenericStack;
 import appeng.api.stacks.AEKey;
+import appeng.api.stacks.GenericStack;
 import com.ae2cpi.crafting.inv.NetworkCraftingSimulationState;
+import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import net.minecraft.world.level.Level;
 
 import java.util.Collections;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -48,7 +48,7 @@ public final class CraftingMetadataReplayContext {
         this.planningSnapshot = planningSnapshot;
         this.additionalPatterns = List.copyOf(additionalPatterns);
         this.temporaryProviders = List.copyOf(temporaryProviders);
-        this.compatibilityFlags = Collections.unmodifiableMap(new IdentityHashMap<>(compatibilityFlags));
+        this.compatibilityFlags = Collections.unmodifiableMap(new Reference2ObjectOpenHashMap<>(compatibilityFlags));
         this.recursiveIngredientReserveAmount = recursiveIngredientReserveAmount;
         this.graphOptimizationEnabled = graphOptimizationEnabled;
         this.calculatedAmount = calculatedAmount;

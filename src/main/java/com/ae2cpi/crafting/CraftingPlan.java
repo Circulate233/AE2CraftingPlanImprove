@@ -21,16 +21,18 @@ package com.ae2cpi.crafting;
 import appeng.api.crafting.IPatternDetails;
 import appeng.api.networking.crafting.ICraftingPlan;
 import appeng.api.networking.crafting.ICraftingProvider;
-import appeng.api.stacks.GenericStack;
 import appeng.api.stacks.AEKey;
-import java.util.Map;
-import java.util.Collections;
-import com.google.common.math.LongMath;
+import appeng.api.stacks.GenericStack;
 import appeng.api.stacks.KeyCounter;
+import com.ae2cpi.util.ListTraversal;
+import com.google.common.math.LongMath;
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
+import it.unimi.dsi.fastutil.objects.Object2LongMaps;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 
 public final class CraftingPlan implements ICraftingPlan, TemporaryProviderPlan {
@@ -52,6 +54,7 @@ public final class CraftingPlan implements ICraftingPlan, TemporaryProviderPlan 
     private KeyCounter requiredItems;
     private KeyCounter recursiveReserveTargets = new KeyCounter();
     private List<CraftingDispatchOrder.Batch> dispatchOrder = List.of();
+    private KeyCounter dispatchExtra = new KeyCounter();
     private boolean executionValidated;
     private final CraftingAttemptMetrics attemptMetrics;
 
@@ -103,15 +106,47 @@ public final class CraftingPlan implements ICraftingPlan, TemporaryProviderPlan 
         if (!inputAllocations.isEmpty()) display = CraftingPlanDisplay.repaired(this, calculation, attemptMetrics);
     }
 
+    /**
+     * How much of the final output the crafts make. What they make beyond the request first returns to the CPU, for
+     * the crafts that take it.
+     */
+    private static long getFinalOutputCrafted(AEKey finalOutput, Object2LongMap<IPatternDetails> patternTimes) {
+        long crafted = 0;
+        for (var entry : Object2LongMaps.fastIterable(patternTimes)) {
+            var outputList = ListTraversal.randomAccess(entry.getKey().getOutputs());
+            Object[] outputElements = ListTraversal.elements(outputList);
+            for (int outputIndex = 0, outputCount = outputList.size(); outputIndex < outputCount; outputIndex++) {
+                var output = ListTraversal.get(outputList, outputElements, outputIndex);
+                if (finalOutput.matches(output)) {
+                    crafted = KeyAmounts.add(finalOutput, crafted,
+                        KeyAmounts.multiply(finalOutput, entry.getLongValue(), output.amount()));
+                }
+            }
+        }
+        return crafted;
+    }
+
+    void recordRequiredItems(KeyCounter required) {
+        this.requiredItems = required;
+    }
+
     /** Called before publication, after actual grid remainders and repaired craft counts are known. */
     void normalizeFinalOutputLedger(ImprovedCraftingCalculation calculation) {
-        boolean consumesFinal = inputAllocations.values().stream().anyMatch(inputs -> inputs.get(finalOutput.what()) > 0);
+        boolean consumesFinal = false;
+        for (var inputs : inputAllocations.values())
+            if (inputs.get(finalOutput.what()) > 0) {
+                consumesFinal = true;
+                break;
+            }
         for (var pattern : patternTimes.keySet()) {
             // Pseudo outputs follow a different, virtual insertion path.
             if (calculation.isPseudo(pattern)) return;
             for (var input : pattern.getInputs()) {
                 for (var candidate : input.getPossibleInputs()) {
-                    if (candidate.what().equals(finalOutput.what())) consumesFinal = true;
+                    if (candidate.what().equals(finalOutput.what())) {
+                        consumesFinal = true;
+                        break;
+                    }
                 }
             }
         }
@@ -125,12 +160,9 @@ public final class CraftingPlan implements ICraftingPlan, TemporaryProviderPlan 
         circulatesFinalOutput = true;
     }
 
-    void recordRequiredItems(KeyCounter required) {
-        this.requiredItems = required;
-    }
-
     void recordDispatchOrder(List<CraftingDispatchOrder.Batch> order) {
         this.dispatchOrder = List.copyOf(order);
+        this.dispatchExtra = new KeyCounter();
     }
 
     public List<CraftingDispatchOrder.Batch> dispatchOrder() {
@@ -161,11 +193,16 @@ public final class CraftingPlan implements ICraftingPlan, TemporaryProviderPlan 
         return this.recursiveReserveTargets;
     }
 
+    void recordDispatchOrder(List<CraftingDispatchOrder.Batch> order, KeyCounter extra) {
+        recordDispatchOrder(order);
+        KeyCounterOps.addAll(this.dispatchExtra, extra);
+    }
+
     CraftingPlan withContents(KeyCounter usedItems, KeyCounter emittedItems, KeyCounter missingItems,
                               Object2LongMap<IPatternDetails> patternTimes, ImprovedCraftingCalculation calculation) {
         // Additional crafts also need storage; retain the original bound when a repair only reduces crafts.
         double additionalBytes = 0;
-        for (var entry : patternTimes.object2LongEntrySet()) {
+        for (var entry : Object2LongMaps.fastIterable(patternTimes)) {
             long added = entry.getLongValue() - this.patternTimes.getLong(entry.getKey());
             if (added <= 0) continue;
             additionalBytes += added;
@@ -177,10 +214,19 @@ public final class CraftingPlan implements ICraftingPlan, TemporaryProviderPlan 
             }
         }
         long repairedBytes = LongMath.saturatedAdd(bytes, (long) Math.ceil(additionalBytes));
-        boolean circulates = circulatesFinalOutput || patternTimes.keySet().stream()
-            .flatMap(pattern -> java.util.Arrays.stream(pattern.getInputs()))
-            .flatMap(input -> java.util.Arrays.stream(input.getPossibleInputs()))
-            .anyMatch(input -> input.what().equals(finalOutput.what()));
+        boolean circulates = circulatesFinalOutput;
+        if (!circulates) {
+            outer:
+            for (var pattern : patternTimes.keySet()) {
+                for (var input : pattern.getInputs())
+                    for (var candidate : input.getPossibleInputs()) {
+                        if (candidate.what().equals(finalOutput.what())) {
+                            circulates = true;
+                            break outer;
+                        }
+                    }
+            }
+        }
         long intermediate = patternTimes.equals(this.patternTimes) ? this.intermediateFinalOutputAmount
             : Math.max(0, getFinalOutputCrafted(finalOutput.what(), patternTimes) - finalOutput.amount());
         if (circulates) {
@@ -196,25 +242,33 @@ public final class CraftingPlan implements ICraftingPlan, TemporaryProviderPlan 
         if (patternTimes.equals(this.patternTimes)) {
             result.inputAllocations = this.inputAllocations;
             result.remainderAllocations = this.remainderAllocations;
-        }
-        return result;
-    }
-
-    /**
-     * How much of the final output the crafts make. What they make beyond the request first returns to the CPU, for
-     * the crafts that take it.
-     */
-    private static long getFinalOutputCrafted(AEKey finalOutput, Object2LongMap<IPatternDetails> patternTimes) {
-        long crafted = 0;
-        for (var entry : patternTimes.object2LongEntrySet()) {
-            for (var output : entry.getKey().getOutputs()) {
-                if (finalOutput.matches(output)) {
-                    crafted = KeyAmounts.add(finalOutput, crafted,
-                        KeyAmounts.multiply(finalOutput, entry.getLongValue(), output.amount()));
+            if (!this.dispatchOrder.isEmpty()) {
+                var before = new KeyCounter();
+                var counterList = ListTraversal.randomAccess(List.of(this.usedItems, this.emittedItems, this.missingItems, this.dispatchExtra));
+                Object[] counterElements = ListTraversal.elements(counterList);
+                for (int counterIndex = 0, counterCount = counterList.size(); counterIndex < counterCount; counterIndex++) {
+                    var counter = ListTraversal.get(counterList, counterElements, counterIndex);
+                    KeyCounterOps.addAll(before, counter);
                 }
+                var after = new KeyCounter();
+                var counterList2 = ListTraversal.randomAccess(List.of(usedItems, emittedItems, missingItems));
+                Object[] counterElements2 = ListTraversal.elements(counterList2);
+                for (int counterIndex2 = 0, counterCount2 = counterList2.size(); counterIndex2 < counterCount2; counterIndex2++) {
+                    var counter = ListTraversal.get(counterList2, counterElements2, counterIndex2);
+                    KeyCounterOps.addAll(after, counter);
+                }
+                boolean covered = true;
+                for (var entryIterator = KeyCounterOps.fastIterator(before); entryIterator.hasNext(); ) {
+                    var entry = entryIterator.next();
+                    if (after.get(entry.getKey()) < entry.getLongValue()) {
+                        covered = false;
+                        break;
+                    }
+                }
+                if (covered) result.recordDispatchOrder(this.dispatchOrder);
             }
         }
-        return crafted;
+        return result;
     }
 
     public GenericStack finalOutput() {

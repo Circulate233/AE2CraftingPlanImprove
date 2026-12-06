@@ -26,26 +26,29 @@ import appeng.api.networking.crafting.ICraftingService;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
 import appeng.api.stacks.KeyCounter;
+import appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern;
+import appeng.crafting.pattern.AECraftingPattern;
 import appeng.helpers.patternprovider.PatternProviderLogic;
 import com.ae2cpi.crafting.execution.CraftingSupplierLocation;
 import com.ae2cpi.crafting.inv.ChildCraftingSimulationState;
 import com.ae2cpi.crafting.inv.CraftingSimulationState;
+import com.ae2cpi.util.ListTraversal;
 import com.google.common.math.LongMath;
 import it.unimi.dsi.fastutil.objects.Object2LongLinkedOpenHashMap;
-import it.unimi.dsi.fastutil.objects.Object2LongMap;
+import it.unimi.dsi.fastutil.objects.Object2LongMaps;
+import it.unimi.dsi.fastutil.objects.Object2ObjectLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import it.unimi.dsi.fastutil.objects.ObjectLists;
 import it.unimi.dsi.fastutil.objects.Reference2LongMap;
 import net.minecraft.network.chat.Component;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import java.util.RandomAccess;
 import java.util.Set;
 
@@ -94,7 +97,7 @@ public class CraftingTreeProcess {
         this.outputs = details.getOutputs();
         var unwrapped = PseudoPatternDetails.unwrap(details);
         this.assemblerSimulation = !job.isPseudo(details)
-            && unwrapped instanceof appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern assembler
+            && unwrapped instanceof IMolecularAssemblerSupportedPattern assembler
             ? job.assemblerSimulation(assembler) : null;
         if (assemblerSimulation == null) updateLimitQty();
 
@@ -118,10 +121,13 @@ public class CraftingTreeProcess {
         }
 
         var providers = introspection.ae2cpi$getProvidersSnapshot(details);
-        var entries = new ArrayList<StableGroupedLocations.Entry<PatternContainerGroup,
+        var entries = new ObjectArrayList<StableGroupedLocations.Entry<PatternContainerGroup,
             CraftingSupplierLocation>>(providers.size());
         var grid = introspection.ae2cpi$getIntrospectionGrid();
-        for (var provider : providers) {
+        var providerList = ListTraversal.randomAccess(providers);
+        Object[] providerElements = ListTraversal.elements(providerList);
+        for (int providerIndex = 0, providerCount = providerList.size(); providerIndex < providerCount; providerIndex++) {
+            var provider = ListTraversal.get(providerList, providerElements, providerIndex);
             if (provider instanceof TemporaryPseudoCraftingProvider) {
                 continue;
             }
@@ -129,12 +135,20 @@ public class CraftingTreeProcess {
                 calculation.resolveMachineLocation(grid, provider)));
         }
         var grouped = StableGroupedLocations.collect(entries, MACHINE_GROUP_COMPARATOR);
-        var groups = new ArrayList<PatternContainerGroup>(grouped.groups().size());
-        var locations = new LinkedHashMap<PatternContainerGroup, List<CraftingSupplierLocation>>();
-        for (var sourceGroup : grouped.groups()) {
-            List<Component> tooltip = sourceGroup.tooltip().stream()
-                                                 .map(component -> (Component) component.copy()).toList();
-            var group = new PatternContainerGroup(sourceGroup.icon(), sourceGroup.name().copy(), tooltip);
+        var groups = new ObjectArrayList<PatternContainerGroup>(grouped.groups().size());
+        var locations = new Object2ObjectLinkedOpenHashMap<PatternContainerGroup, List<CraftingSupplierLocation>>();
+        var sourceGroupList = ListTraversal.randomAccess(grouped.groups());
+        Object[] sourceGroupElements = ListTraversal.elements(sourceGroupList);
+        for (int sourceGroupIndex = 0, sourceGroupCount = sourceGroupList.size(); sourceGroupIndex < sourceGroupCount; sourceGroupIndex++) {
+            var sourceGroup = ListTraversal.get(sourceGroupList, sourceGroupElements, sourceGroupIndex);
+            var tooltip = new ObjectArrayList<Component>(sourceGroup.tooltip().size());
+            var componentList = ListTraversal.randomAccess(sourceGroup.tooltip());
+            Object[] componentElements = ListTraversal.elements(componentList);
+            for (int componentIndex = 0, componentCount = componentList.size(); componentIndex < componentCount; componentIndex++) {
+                var component = ListTraversal.get(componentList, componentElements, componentIndex);
+                tooltip.add(component.copy());
+            }
+            var group = new PatternContainerGroup(sourceGroup.icon(), sourceGroup.name().copy(), ObjectLists.unmodifiable(tooltip));
             groups.add(group);
             locations.put(group, grouped.locations().get(sourceGroup));
         }
@@ -150,7 +164,8 @@ public class CraftingTreeProcess {
 
     private static KeyCounter copyPositiveDelta(KeyCounter after, KeyCounter before) {
         var delta = new KeyCounter();
-        for (var entry : after) {
+        for (var entryIterator = KeyCounterOps.fastIterator(after); entryIterator.hasNext(); ) {
+            var entry = entryIterator.next();
             long valueDelta = entry.getLongValue() - before.get(entry.getKey());
             if (valueDelta > 0) {
                 delta.add(entry.getKey(), valueDelta);
@@ -186,9 +201,9 @@ public class CraftingTreeProcess {
                     && (!key.equals(job.getOutput()) || returned > perCraft)
                     && (remainder == null || key.equals(remainder))
                     && getInputCount(key) == perCraft && !job.isPseudo(details)
-                    && !(details instanceof appeng.crafting.pattern.AECraftingPattern assembler
+                    && !(details instanceof AECraftingPattern assembler
                         && (assembler.canSubstitute() || assembler.canSubstituteFluids()))) {
-                    if (reusableCatalysts == null) reusableCatalysts = new LinkedHashMap<>();
+                    if (reusableCatalysts == null) reusableCatalysts = new Object2ObjectLinkedOpenHashMap<>();
                     reusableCatalysts.put(key, new Catalyst(key, perCraft, returned));
                 } else if (possible.length == 1 && output == 0 && remainder != null
                     && !key.equals(remainder) && !job.isPseudo(details)) {
@@ -228,7 +243,8 @@ public class CraftingTreeProcess {
     private @Nullable KeyCounter creditContainers(CraftingSimulationState inv, long times) {
         if (preciseContainers == null || times <= 1) return null;
         var credited = new KeyCounter();
-        for (var entry : preciseContainers) {
+        for (var entryIterator2 = KeyCounterOps.fastIterator(preciseContainers); entryIterator2.hasNext(); ) {
+            var entry = entryIterator2.next();
             long amount = KeyAmounts.multiply(entry.getKey(), entry.getLongValue(), times - 1);
             inv.insert(entry.getKey(), amount, Actionable.MODULATE);
             credited.set(entry.getKey(), amount);
@@ -245,7 +261,7 @@ public class CraftingTreeProcess {
             var shared = new ChildCraftingSimulationState(inv);
             creditContainers(shared, times);
             long craftable = times;
-            for (var entry : nodes.object2LongEntrySet()) {
+            for (var entry : Object2LongMaps.fastIterable(nodes)) {
                 var node = entry.getKey();
                 var catalyst = reusableCatalysts == null ? null : reusableCatalysts.get(node.getWhat());
                 long needed = catalyst == null
@@ -277,6 +293,16 @@ public class CraftingTreeProcess {
 
     boolean canReusePreview() {
         return assemblerSimulation == null && !this.job.isLocalUnitMode() && !this.limitQty && !this.containerItems && reusableCatalysts == null;
+    }
+
+    boolean canPlanFixedBatch() {
+        if (assemblerSimulation != null || limitQty || containerItems || reusableCatalysts != null || outputs.size() != 1)
+            return false;
+        for (var input : inputs) {
+            var possible = input.getPossibleInputs();
+            if (possible.length != 1 || input.getRemainingKey(possible[0].what()) != null) return false;
+        }
+        return true;
     }
 
     long getMaximumCraftableTimes(CraftingSimulationState inv, long maxTimes)
@@ -312,7 +338,7 @@ public class CraftingTreeProcess {
             if (reusableCatalysts != null || preciseContainers != null) return batchCraftableTimes(inv, maxTimes);
             long craftableTimes = maxTimes;
             if (canReusePreview() && this.nodes.size() == 1) {
-                var entry = this.nodes.object2LongEntrySet().getFirst();
+                var entry = Object2LongMaps.fastIterator(this.nodes).next();
                 long requiredPerPattern = entry.getLongValue();
                 long availableInputs = entry.getKey().extractAvailableForCrafting(sharedInputs,
                     KeyAmounts.multiply(entry.getKey().getWhat(), requiredPerPattern, craftableTimes));
@@ -325,7 +351,7 @@ public class CraftingTreeProcess {
                 return craftableTimes;
             }
 
-            for (var entry : this.nodes.object2LongEntrySet()) {
+            for (var entry : Object2LongMaps.fastIterable(this.nodes)) {
                 long multiplier = entry.getLongValue();
                 var node = entry.getKey();
                 long needed = KeyAmounts.multiply(node.getWhat(), multiplier, craftableTimes);
@@ -386,8 +412,11 @@ public class CraftingTreeProcess {
         }
 
         if (this.outputs instanceof RandomAccess) {
-            for (int i = 0, size = this.outputs.size(); i < size; i++) {
-                var out = this.outputs.get(i);
+            var outputsList = ListTraversal.randomAccess(this.outputs);
+            Object[] outputsElements = ListTraversal.elements(outputsList);
+            int outputsSize = outputsList.size();
+            for (int i = 0, size = outputsSize; i < size; i++) {
+                var out = ListTraversal.get(outputsList, outputsElements, i);
                 long outputAmount = KeyAmounts.multiply(out.what(), out.amount(), times);
                 if (isFinalOutputPseudoPattern()) {
                     preview.state().insertPseudo(out.what(), outputAmount, Actionable.MODULATE);
@@ -396,7 +425,10 @@ public class CraftingTreeProcess {
                 }
             }
         } else {
-            for (var out : this.outputs) {
+            var outList = ListTraversal.randomAccess(this.outputs);
+            Object[] outElements = ListTraversal.elements(outList);
+            for (int outIndex = 0, outCount = outList.size(); outIndex < outCount; outIndex++) {
+                var out = ListTraversal.get(outList, outElements, outIndex);
                 long outputAmount = KeyAmounts.multiply(out.what(), out.amount(), times);
                 if (isFinalOutputPseudoPattern()) {
                     preview.state().insertPseudo(out.what(), outputAmount, Actionable.MODULATE);
@@ -459,14 +491,16 @@ public class CraftingTreeProcess {
 
             // add container items
             if (containerItems != null) {
-                for (var stack : containerItems) {
+                for (var stackIterator = KeyCounterOps.fastIterator(containerItems); stackIterator.hasNext(); ) {
+                    var stack = stackIterator.next();
                     long amount = stack.getLongValue() - (credited == null ? 0 : credited.get(stack.getKey()));
                     if (amount > 0) inv.insert(stack.getKey(), amount, Actionable.MODULATE);
                     inv.addStackBytes(stack.getKey(), stack.getLongValue(), 1);
                 }
             }
             if (credited != null) {
-                for (var credit : credited) {
+                for (var creditIterator = KeyCounterOps.fastIterator(credited); creditIterator.hasNext(); ) {
+                    var credit = creditIterator.next();
                     long excess = credit.getLongValue() - (containerItems == null ? 0 : containerItems.get(credit.getKey()));
                     if (excess <= 0) continue;
                     long withdrawn = inv.extract(credit.getKey(), excess, Actionable.MODULATE);
@@ -475,7 +509,10 @@ public class CraftingTreeProcess {
             }
 
             // add crafting results.
-            for (var output : this.outputs) {
+            var outputList = ListTraversal.randomAccess(this.outputs);
+            Object[] outputElements = ListTraversal.elements(outputList);
+            for (int outputIndex = 0, outputCount2 = outputList.size(); outputIndex < outputCount2; outputIndex++) {
+                var output = ListTraversal.get(outputList, outputElements, outputIndex);
                 if (reusesCatalyst(output.what())) continue;
                 long amount = KeyAmounts.multiply(output.what(), output.amount(), times);
                 if (isFinalOutputPseudoPattern()) {
@@ -502,7 +539,12 @@ public class CraftingTreeProcess {
 
     boolean hasReturnedPrimaryOutput(AEKey key) {
         if (assemblerSimulation == null || assemblerSimulation.defaultRemainderAmount(key) <= 0) return false;
-        for (var output : outputs) if (output.what().equals(key)) return true;
+        var outputList2 = ListTraversal.randomAccess(outputs);
+        Object[] outputElements2 = ListTraversal.elements(outputList2);
+        for (int outputIndex2 = 0, outputCount3 = outputList2.size(); outputIndex2 < outputCount3; outputIndex2++) {
+            var output = ListTraversal.get(outputList2, outputElements2, outputIndex2);
+            if (output.what().equals(key)) return true;
+        }
         return false;
     }
 
@@ -519,7 +561,10 @@ public class CraftingTreeProcess {
             var key = owner.slotNodes[slot].getWhat();
             boolean seen = false;
             for (int previous = 0; previous < slot; previous++) {
-                if (previous != requestedSlot && owner.slotNodes[previous].getWhat().equals(key)) seen = true;
+                if (previous != requestedSlot && owner.slotNodes[previous].getWhat().equals(key)) {
+                    seen = true;
+                    break;
+                }
             }
             if (seen || remainders.get(key) <= 0) continue;
             long netOutput = getEffectiveOutputCount(key);
@@ -558,7 +603,10 @@ public class CraftingTreeProcess {
                 if (result == null) throw new CraftBranchFailure(this.parent.getWhat(), requested - done);
                 var acquisitions = new ObjectArrayList<>(result.consumed().keySet());
                 acquisitions.sort(Comparator.comparingInt(key -> this.job.getCraftingFor(key).isEmpty() ? 1 : 0));
-                for (var key : acquisitions) {
+                var keyList = acquisitions;
+                Object[] keyElements = keyList.elements();
+                for (int keyIndex = 0, keyCount = keyList.size(); keyIndex < keyCount; keyIndex++) {
+                    var key = (((AEKey) keyElements[keyIndex]));
                     if (step.getAvailableAmount(key) >= result.consumed().get(key)) continue;
                     long amount = this.assemblerSimulation.required(result, key, requested - done);
                     var node = new CraftingTreeNode(this.job, key, 1, null, -1);
@@ -592,8 +640,16 @@ public class CraftingTreeProcess {
     }
 
     private int findSelectedInputSlot(CraftingAssemblerSimulation.Result result, AEKey key) {
-        for (int slot = 0; slot < result.inputs().size(); slot++) {
-            for (var input : result.inputs().get(slot)) if (input.what().equals(key)) return slot;
+        var inputsList = ListTraversal.randomAccess(result.inputs());
+        Object[] inputsElements = ListTraversal.elements(inputsList);
+        int inputsSize = inputsList.size();
+        for (int slot = 0; slot < inputsSize; slot++) {
+            var inputList = ListTraversal.randomAccess(ListTraversal.get(inputsList, inputsElements, slot));
+            Object[] inputElements = ListTraversal.elements(inputList);
+            for (int inputIndex = 0, inputCount = inputList.size(); inputIndex < inputCount; inputIndex++) {
+                var input = ListTraversal.get(inputList, inputElements, inputIndex);
+                if (input.what().equals(key)) return slot;
+            }
         }
         return -1;
     }
@@ -606,7 +662,8 @@ public class CraftingTreeProcess {
         throws InterruptedException {
         if (batch.crafts <= 0 || limit / batch.crafts < 2 || batch.returned.isEmpty()) return batch;
         boolean wearsOut = false;
-        for (var peak : batch.peak) {
+        for (var peakIterator = KeyCounterOps.fastIterator(batch.peak); peakIterator.hasNext(); ) {
+            var peak = peakIterator.next();
             if (peak.getLongValue() <= 0) continue;
             var key = peak.getKey();
             if (first.consumed().get(key) == 0) return batch; // The observed run mixed different initial states.
@@ -614,7 +671,8 @@ public class CraftingTreeProcess {
             boolean encoded = false;
             for (var input : this.inputs) if (input.getPossibleInputs()[0].what().equals(key)) encoded = true;
             if (!encoded) return batch;
-            for (var returned : batch.returned) {
+            for (var returnedIterator = KeyCounterOps.fastIterator(batch.returned); returnedIterator.hasNext(); ) {
+                var returned = returnedIterator.next();
                 if (returned.getKey().getPrimaryKey() == key.getPrimaryKey()
                     || Objects.requireNonNull(this.assemblerSimulation).acceptsReplacement(key, returned.getKey())) {
                     // A still-usable (or rechargeable) remainder means this is only a lifetime prefix.
@@ -630,7 +688,10 @@ public class CraftingTreeProcess {
         try {
             var keys = new ObjectArrayList<>(batch.peak.keySet());
             keys.sort(Comparator.comparingInt(key -> this.job.getCraftingFor(key).isEmpty() ? 1 : 0));
-            for (var key : keys) {
+            var keyList2 = keys;
+            Object[] keyElements2 = keyList2.elements();
+            for (int keyIndex2 = 0, keyCount2 = keyList2.size(); keyIndex2 < keyCount2; keyIndex2++) {
+                var key = (((AEKey) keyElements2[keyIndex2]));
                 long amount = batch.required(key, repeats);
                 if (expanded.getAvailableAmount(key) >= amount) continue;
                 var node = new CraftingTreeNode(this.job, key, 1, null, -1);
@@ -652,7 +713,7 @@ public class CraftingTreeProcess {
     private void requestInputs(CraftingSimulationState inv, long times, @Nullable KeyCounter containerItems,
                                @Nullable AEKey skippedInput)
         throws CraftBranchFailure, InterruptedException {
-        for (Object2LongMap.Entry<CraftingTreeNode> entry : this.nodes.object2LongEntrySet()) {
+        for (var entry : Object2LongMaps.fastIterable(this.nodes)) {
             var node = entry.getKey();
             if (node.getWhat().equals(skippedInput)) {
                 continue;
@@ -780,14 +841,20 @@ public class CraftingTreeProcess {
         long tot = 0;
 
         if (this.outputs instanceof RandomAccess) {
-            for (int i = 0, size = this.outputs.size(); i < size; i++) {
-                var output = this.outputs.get(i);
+            var outputsList2 = ListTraversal.randomAccess(this.outputs);
+            Object[] outputsElements2 = ListTraversal.elements(outputsList2);
+            int outputsSize2 = outputsList2.size();
+            for (int i = 0, size = outputsSize2; i < size; i++) {
+                var output = ListTraversal.get(outputsList2, outputsElements2, i);
                 if (what.matches(output)) {
                     tot = KeyAmounts.add(what, tot, output.amount());
                 }
             }
         } else {
-            for (var output : this.outputs) {
+            var outputList3 = ListTraversal.randomAccess(this.outputs);
+            Object[] outputElements3 = ListTraversal.elements(outputList3);
+            for (int outputIndex3 = 0, outputCount4 = outputList3.size(); outputIndex3 < outputCount4; outputIndex3++) {
+                var output = ListTraversal.get(outputList3, outputElements3, outputIndex3);
                 if (what.matches(output)) {
                     tot = KeyAmounts.add(what, tot, output.amount());
                 }
@@ -830,16 +897,21 @@ public class CraftingTreeProcess {
     }
 
     void accumulateNet(KeyCounter netByKey, long times) {
-        for (var output : this.outputs) {
+        var outputList4 = ListTraversal.randomAccess(this.outputs);
+        Object[] outputElements4 = ListTraversal.elements(outputList4);
+        for (int outputIndex4 = 0, outputCount5 = outputList4.size(); outputIndex4 < outputCount5; outputIndex4++) {
+            var output = ListTraversal.get(outputList4, outputElements4, outputIndex4);
             KeyAmounts.addTo(netByKey, output.what(), KeyAmounts.multiply(output.what(), output.amount(), times));
         }
         if (assemblerSimulation != null) {
             var returned = assemblerSimulation.defaultRemainders();
-            if (returned != null) for (var entry : returned) {
+            if (returned != null)
+                for (var entryIterator3 = KeyCounterOps.fastIterator(returned); entryIterator3.hasNext(); ) {
+                    var entry = entryIterator3.next();
                 KeyAmounts.addTo(netByKey, entry.getKey(), KeyAmounts.multiply(entry.getKey(), entry.getLongValue(), times));
             }
         }
-        for (Object2LongMap.Entry<CraftingTreeNode> entry : this.nodes.object2LongEntrySet()) {
+        for (var entry : Object2LongMaps.fastIterable(this.nodes)) {
             var node = entry.getKey();
             KeyAmounts.addTo(netByKey, node.getWhat(),
                 -KeyAmounts.multiply(node.getWhat(), node.getTemplateAmount(),
@@ -854,7 +926,7 @@ public class CraftingTreeProcess {
     }
 
     boolean hasMultiplePaths() {
-        for (Object2LongMap.Entry<CraftingTreeNode> entry : nodes.object2LongEntrySet()) {
+        for (var entry : Object2LongMaps.fastIterable(nodes)) {
             if (entry.getKey().hasMultiplePaths()) {
                 return true;
             }
@@ -905,9 +977,12 @@ public class CraftingTreeProcess {
                               Map<PatternContainerGroup, List<CraftingSupplierLocation>> locations) {
         public MachineInfo {
             groups = List.copyOf(groups);
-            var copiedLocations = new LinkedHashMap<PatternContainerGroup,
+            var copiedLocations = new Object2ObjectLinkedOpenHashMap<PatternContainerGroup,
                 List<CraftingSupplierLocation>>();
-            for (var group : groups) {
+            var groupList = ListTraversal.randomAccess(groups);
+            Object[] groupElements = ListTraversal.elements(groupList);
+            for (int groupIndex = 0, groupCount = groupList.size(); groupIndex < groupCount; groupIndex++) {
+                var group = ListTraversal.get(groupList, groupElements, groupIndex);
                 var groupLocations = locations.get(group);
                 if (groupLocations != null) {
                     copiedLocations.put(group, List.copyOf(groupLocations));

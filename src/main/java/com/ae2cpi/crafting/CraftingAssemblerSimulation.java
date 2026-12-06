@@ -1,16 +1,15 @@
 package com.ae2cpi.crafting;
 
 import appeng.api.config.Actionable;
-import appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern;
 import appeng.api.crafting.IPatternDetails;
 import appeng.api.stacks.AEItemKey;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
 import appeng.api.stacks.KeyCounter;
-
-
+import appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern;
 import appeng.crafting.inv.ICraftingInventory;
 import appeng.crafting.pattern.AECraftingPattern;
+import com.ae2cpi.util.ListTraversal;
 import com.google.common.math.LongMath;
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
 import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
@@ -24,6 +23,7 @@ import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -81,24 +81,37 @@ public final class CraftingAssemblerSimulation {
         var choice = simulation.select(scaled, false);
         if (choice == null) return null;
         var table = new KeyCounter[assembler.getInputs().length];
+        var inputsList = ListTraversal.randomAccess(choice.inputs());
+        Object[] inputsElements = ListTraversal.elements(inputsList);
         for (int i = 0; i < table.length; i++) {
             table[i] = new KeyCounter();
-            for (var stack : choice.inputs().get(i)) {
+            var stackList = ListTraversal.randomAccess(ListTraversal.get(inputsList, inputsElements, i));
+            Object[] stackElements = ListTraversal.elements(stackList);
+            for (int stackIndex = 0, stackCount = stackList.size(); stackIndex < stackCount; stackIndex++) {
+                var stack = ListTraversal.get(stackList, stackElements, stackIndex);
                 long amount = KeyAmounts.multiply(stack.what(), stack.amount(), multiplier);
                 long extracted = source.extract(stack.what(), amount, Actionable.MODULATE);
                 table[i].add(stack.what(), extracted);
                 if (extracted != amount) {
                     for (var bag : table) {
-                        if (bag != null) for (var entry : bag) source.insert(entry.getKey(), entry.getLongValue(), Actionable.MODULATE);
+                        if (bag != null)
+                            for (var entryIterator = KeyCounterOps.fastIterator(bag); entryIterator.hasNext(); ) {
+                                var entry = entryIterator.next();
+                                source.insert(entry.getKey(), entry.getLongValue(), Actionable.MODULATE);
+                            }
                     }
                     return null;
                 }
             }
         }
         KeyCounterOps.forEach(choice.returned(), (key, amount) -> KeyAmounts.addTo(containers, key, KeyAmounts.multiply(key, amount, multiplier)));
-        for (var output : assembler.getOutputs())
+        var outputList = ListTraversal.randomAccess(assembler.getOutputs());
+        Object[] outputElements = ListTraversal.elements(outputList);
+        for (int outputIndex = 0, outputCount = outputList.size(); outputIndex < outputCount; outputIndex++) {
+            var output = ListTraversal.get(outputList, outputElements, outputIndex);
             KeyAmounts.addTo(outputs, output.what(),
                 KeyAmounts.multiply(output.what(), output.amount(), multiplier));
+        }
         return table;
     }
 
@@ -189,8 +202,9 @@ public final class CraftingAssemblerSimulation {
 
     private boolean acceptsReplacementOnMainThread(AEKey seed, AEKey returned) {
         for (var input : pattern.getInputs()) {
-            if (Arrays.stream(input.getPossibleInputs()).anyMatch(p -> p.what().equals(seed)) && accepts(input, returned))
-                return true;
+            for (var candidate : input.getPossibleInputs()) {
+                if (candidate.what().equals(seed) && accepts(input, returned)) return true;
+            }
         }
         return false;
     }
@@ -253,12 +267,16 @@ public final class CraftingAssemblerSimulation {
         }
         if (!pattern.getPrimaryOutput().equals(GenericStack.fromItemStack(output))) return null;
         var returns = new KeyCounter();
-        for (var remaining : pattern.getRemainingItems(craftingInput)) {
+        var remainingList = ListTraversal.randomAccess(pattern.getRemainingItems(craftingInput));
+        Object[] remainingElements = ListTraversal.elements(remainingList);
+        for (int remainingIndex = 0, remainingCount = remainingList.size(); remainingIndex < remainingCount; remainingIndex++) {
+            var remaining = ListTraversal.get(remainingList, remainingElements, remainingIndex);
             var stack = GenericStack.fromItemStack(remaining);
             if (stack != null) KeyAmounts.addTo(returns, stack.what(), stack.amount());
         }
         long reusable = 0;
-        for (var returned : returns) {
+        for (var returnedIterator = KeyCounterOps.fastIterator(returns); returnedIterator.hasNext(); ) {
+            var returned = returnedIterator.next();
             for (var input : pattern.getInputs()) {
                 if (accepts(input, returned.getKey())) {
                     reusable = LongMath.saturatedAdd(reusable, returned.getLongValue());
@@ -272,12 +290,25 @@ public final class CraftingAssemblerSimulation {
     private Result result(List<List<GenericStack>> inputs, Evaluation evaluated) {
         // Only the selected grid needs full material accounting. Candidate evaluations retain their returns alone.
         var consumed = new KeyCounter();
-        for (var bag : inputs) {
-            for (var stack : bag) KeyAmounts.addTo(consumed, stack.what(), stack.amount());
+        var bagList = ListTraversal.randomAccess(inputs);
+        Object[] bagElements = ListTraversal.elements(bagList);
+        for (int bagIndex = 0, bagCount = bagList.size(); bagIndex < bagCount; bagIndex++) {
+            var bag = ListTraversal.get(bagList, bagElements, bagIndex);
+            var stackList2 = ListTraversal.randomAccess(bag);
+            Object[] stackElements2 = ListTraversal.elements(stackList2);
+            for (int stackIndex2 = 0, stackCount2 = stackList2.size(); stackIndex2 < stackCount2; stackIndex2++) {
+                var stack = ListTraversal.get(stackList2, stackElements2, stackIndex2);
+                KeyAmounts.addTo(consumed, stack.what(), stack.amount());
+            }
         }
         var output = new KeyCounter();
         KeyCounterOps.addAll(output, evaluated.returned);
-        for (var stack : pattern.getOutputs()) KeyAmounts.addTo(output, stack.what(), stack.amount());
+        var stackList3 = ListTraversal.randomAccess(pattern.getOutputs());
+        Object[] stackElements3 = ListTraversal.elements(stackList3);
+        for (int stackIndex3 = 0, stackCount3 = stackList3.size(); stackIndex3 < stackCount3; stackIndex3++) {
+            var stack = ListTraversal.get(stackList3, stackElements3, stackIndex3);
+            KeyAmounts.addTo(output, stack.what(), stack.amount());
+        }
         return new Result(inputs, consumed, evaluated.returned, output);
     }
 
@@ -291,9 +322,16 @@ public final class CraftingAssemblerSimulation {
     private long requiredOnMainThread(Result result, AEKey key, long crafts) {
         long in = result.consumed.get(key);
         for (var input : pattern.getInputs()) {
-            if (Arrays.stream(input.getPossibleInputs()).noneMatch(p -> p.what().getPrimaryKey() == key.getPrimaryKey()))
-                continue;
-            for (var returned : result.returned) {
+            boolean samePrimary = false;
+            for (var candidate : input.getPossibleInputs()) {
+                if (candidate.what().getPrimaryKey() == key.getPrimaryKey()) {
+                    samePrimary = true;
+                    break;
+                }
+            }
+            if (!samePrimary) continue;
+            for (var returnedIterator2 = KeyCounterOps.fastIterator(result.returned); returnedIterator2.hasNext(); ) {
+                var returned = returnedIterator2.next();
                 if (!returned.getKey().equals(key) && (accepts(input, returned.getKey())
                     || returned.getKey().getPrimaryKey() == key.getPrimaryKey())) return in;
             }
@@ -304,7 +342,8 @@ public final class CraftingAssemblerSimulation {
     // Borrowed, read-only material accounts. The simulator never changes a published result.
     record Result(List<List<GenericStack>> inputs, KeyCounter consumed, KeyCounter returned, KeyCounter output) {
         long batchSize(ICraftingInventory inventory, long limit) {
-            for (var entry : consumed) {
+            for (var entryIterator2 = KeyCounterOps.fastIterator(consumed); entryIterator2.hasNext(); ) {
+                var entry = entryIterator2.next();
                 long held = inventory.extract(entry.getKey(), Long.MAX_VALUE, Actionable.SIMULATE);
                 if (held < entry.getLongValue()) return 0;
                 long loss = entry.getLongValue() - output.get(entry.getKey());
@@ -330,10 +369,17 @@ public final class CraftingAssemblerSimulation {
         }
 
         private void fill(List<List<GenericStack>> inputs) {
-            java.util.Collections.fill(inventory, ItemStack.EMPTY);
+            Collections.fill(inventory, ItemStack.EMPTY);
+            var inputsList2 = ListTraversal.randomAccess(inputs);
+            Object[] inputsElements2 = ListTraversal.elements(inputsList2);
             for (int i = 0; i < table.length; i++) {
                 table[i].clear();
-                for (var stack : inputs.get(i)) table[i].add(stack.what(), stack.amount());
+                var stackList4 = ListTraversal.randomAccess(ListTraversal.get(inputsList2, inputsElements2, i));
+                Object[] stackElements4 = ListTraversal.elements(stackList4);
+                for (int stackIndex4 = 0, stackCount4 = stackList4.size(); stackIndex4 < stackCount4; stackIndex4++) {
+                    var stack = ListTraversal.get(stackList4, stackElements4, stackIndex4);
+                    table[i].add(stack.what(), stack.amount());
+                }
             }
         }
     }
@@ -372,7 +418,8 @@ public final class CraftingAssemblerSimulation {
                 var key = new ObjectArrayList<List<GenericStack>>(selected.length);
                 for (var bag : selected) {
                     var stacks = new ObjectArrayList<GenericStack>();
-                    for (var entry : bag) {
+                    for (var entryIterator3 = KeyCounterOps.fastIterator(bag); entryIterator3.hasNext(); ) {
+                        var entry = entryIterator3.next();
                         if (entry.getLongValue() > 0) stacks.add(new GenericStack(entry.getKey(), entry.getLongValue()));
                     }
                     key.add(stacks);
@@ -397,8 +444,11 @@ public final class CraftingAssemblerSimulation {
                 visit(depth + 1, missing);
                 return;
             }
-            for (int optionIndex = start; optionIndex < options.get(index).size(); optionIndex++) {
-                var option = options.get(index).get(optionIndex);
+            var getindexList = ListTraversal.randomAccess(options.get(index));
+            Object[] getindexElements = ListTraversal.elements(getindexList);
+            int getindexSize = getindexList.size();
+            for (int optionIndex = start; optionIndex < getindexSize; optionIndex++) {
+                var option = ListTraversal.get(getindexList, getindexElements, optionIndex);
                 long count = option.amount();
                 long held = this.available.getLong(option.what());
                 long already = taken.get(option.what());

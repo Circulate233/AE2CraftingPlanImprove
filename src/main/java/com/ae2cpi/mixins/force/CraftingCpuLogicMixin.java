@@ -13,6 +13,7 @@ import appeng.api.networking.security.IActionSource;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
 import appeng.api.stacks.KeyCounter;
+import appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern;
 import appeng.crafting.execution.CraftingCpuHelper;
 import appeng.crafting.execution.CraftingCpuLogic;
 import appeng.crafting.execution.CraftingSubmitResult;
@@ -22,15 +23,19 @@ import appeng.crafting.inv.ListCraftingInventory;
 import appeng.hooks.ticking.TickHandler;
 import appeng.me.cluster.implementations.CraftingCPUCluster;
 import appeng.me.service.CraftingService;
+import com.ae2cpi.crafting.CraftingAssemblerSimulation;
 import com.ae2cpi.crafting.CraftingCompatibilityRegistry;
 import com.ae2cpi.crafting.ExecutingCraftingJobExtension;
-import com.ae2cpi.crafting.PseudoPatternDetails;
 import com.ae2cpi.crafting.ExecutingCraftingJobState;
 import com.ae2cpi.crafting.ExecutingCraftingTaskExtension;
+import com.ae2cpi.crafting.KeyCounterOps;
+import com.ae2cpi.crafting.PseudoPatternDetails;
 import com.ae2cpi.crafting.RealInputTrackingInventoryView;
 import com.ae2cpi.force.ForceCraftingCpuHelper;
 import com.ae2cpi.force.ForceCraftingCpuLogic;
 import com.ae2cpi.force.ForceCraftingPlanView;
+import com.ae2cpi.util.ListTraversal;
+import com.ae2cpi.util.MapTraversal;
 import com.google.common.math.LongMath;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
@@ -133,7 +138,8 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
     @Inject(method = "getAllWaitingFor", at = @At("TAIL"), require = 1)
     private void ae2cpi$includeAllPseudoWaiting(Set<AEKey> waitingFor, CallbackInfo callback) {
         if (job != null) {
-            for (var entry : ((ExecutingCraftingJobExtension) job).ae2cpi$pseudoInventory().list) {
+            for (var entryIterator = KeyCounterOps.fastIterator(((ExecutingCraftingJobExtension) job).ae2cpi$pseudoInventory().list); entryIterator.hasNext(); ) {
+                var entry = entryIterator.next();
                 waitingFor.add(entry.getKey());
             }
         }
@@ -145,8 +151,12 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
             return;
         }
         long count = callback.getReturnValue();
-        for (var entry : ((ExecutingCraftingJobExtension) job).ae2cpi$mergedTasks().entrySet()) {
-            for (var output : entry.getKey().getOutputs()) {
+        for (var entryIterator3 = MapTraversal.fastIterator(((ExecutingCraftingJobExtension) job).ae2cpi$mergedTasks()); entryIterator3.hasNext(); ) {
+            var entry = entryIterator3.next();
+            var outputList = ListTraversal.randomAccess(entry.getKey().getOutputs());
+            Object[] outputElements = ListTraversal.elements(outputList);
+            for (int outputIndex = 0, outputCount = outputList.size(); outputIndex < outputCount; outputIndex++) {
+                var output = ListTraversal.get(outputList, outputElements, outputIndex);
                 if (template.matches(output)) {
                     count = LongMath.saturatedAdd(count,
                         LongMath.saturatedMultiply(output.amount(), entry.getValue().ae2cpi$getValue()));
@@ -161,8 +171,12 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
         if (job == null) {
             return;
         }
-        for (var entry : ((ExecutingCraftingJobExtension) job).ae2cpi$mergedTasks().entrySet()) {
-            for (var output : entry.getKey().getOutputs()) {
+        for (var entryIterator4 = MapTraversal.fastIterator(((ExecutingCraftingJobExtension) job).ae2cpi$mergedTasks()); entryIterator4.hasNext(); ) {
+            var entry = entryIterator4.next();
+            var outputList2 = ListTraversal.randomAccess(entry.getKey().getOutputs());
+            Object[] outputElements2 = ListTraversal.elements(outputList2);
+            for (int outputIndex2 = 0, outputCount2 = outputList2.size(); outputIndex2 < outputCount2; outputIndex2++) {
+                var output = ListTraversal.get(outputList2, outputElements2, outputIndex2);
                 out.add(output.what(),
                     LongMath.saturatedMultiply(output.amount(), entry.getValue().ae2cpi$getValue()));
             }
@@ -172,7 +186,7 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
     @Inject(method = "getAllItems", at = @At("TAIL"), require = 1)
     private void ae2cpi$includeAllPseudoItems(KeyCounter out, CallbackInfo callback) {
         if (job != null) {
-            out.addAll(((ExecutingCraftingJobExtension) job).ae2cpi$pseudoInventory().list);
+            KeyCounterOps.addAll(out, ((ExecutingCraftingJobExtension) job).ae2cpi$pseudoInventory().list);
         }
     }
 
@@ -376,7 +390,7 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
         }
         var extension = (ExecutingCraftingJobExtension) currentJob;
         int pushedPatterns = 0;
-        var iterator = extension.ae2cpi$tasks().entrySet().iterator();
+        var iterator = MapTraversal.fastIterator(extension.ae2cpi$tasks());
         while (iterator.hasNext() && pushedPatterns < maxPatterns && job == currentJob) {
             var entry = iterator.next();
             var task = (ExecutingCraftingTaskExtension) entry.getValue();
@@ -464,10 +478,12 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
     private void ae2cpi$recordNormalOutputs(ExecutingCraftingJob currentJob, KeyCounter outputs,
                                             KeyCounter containerItems) {
         var waitingFor = ((ExecutingCraftingJobAccessor) currentJob).ae2cpi$getWaitingFor();
-        for (var output : outputs) {
+        for (var outputIterator = KeyCounterOps.fastIterator(outputs); outputIterator.hasNext(); ) {
+            var output = outputIterator.next();
             waitingFor.insert(output.getKey(), output.getLongValue(), Actionable.MODULATE);
         }
-        for (var item : containerItems) {
+        for (var itemIterator = KeyCounterOps.fastIterator(containerItems); itemIterator.hasNext(); ) {
+            var item = itemIterator.next();
             waitingFor.insert(item.getKey(), item.getLongValue(), Actionable.MODULATE);
             ((ElapsedTimeTrackerAccessor) ((ExecutingCraftingJobAccessor) currentJob).ae2cpi$getTimeTracker())
                 .ae2cpi$addMaxItems(item.getLongValue(), item.getKey().getType());
@@ -483,7 +499,8 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
             ae2cpi$returnRealInputs(tracking);
         }
         var waitingFor = ((ExecutingCraftingJobAccessor) currentJob).ae2cpi$getWaitingFor();
-        for (var output : outputs) {
+        for (var outputIterator2 = KeyCounterOps.fastIterator(outputs); outputIterator2.hasNext(); ) {
+            var output = outputIterator2.next();
             long waitingAmount = Math.min(output.getLongValue(),
                 ae2cpi$getRemainingNormalInputDemand(extension, output.getKey()));
             if (waitingAmount > 0) {
@@ -498,7 +515,8 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
             }
         }
         if (!temporary) {
-            for (var item : containerItems) {
+            for (var itemIterator2 = KeyCounterOps.fastIterator(containerItems); itemIterator2.hasNext(); ) {
+                var item = itemIterator2.next();
                 inventory.insert(item.getKey(), item.getLongValue(), Actionable.MODULATE);
             }
         }
@@ -507,7 +525,8 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
     @Unique
     private long ae2cpi$getRemainingNormalInputDemand(ExecutingCraftingJobExtension extension, AEKey what) {
         long demand = 0;
-        for (var entry : extension.ae2cpi$tasks().entrySet()) {
+        for (var entryIterator5 = MapTraversal.fastIterator(extension.ae2cpi$tasks()); entryIterator5.hasNext(); ) {
+            var entry = entryIterator5.next();
             var task = (ExecutingCraftingTaskExtension) entry.getValue();
             if (task.ae2cpi$getValue() <= 0 || CraftingCompatibilityRegistry.isPseudo(entry.getKey())) {
                 continue;
@@ -531,7 +550,8 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
     private void ae2cpi$completePseudoOutputs(ExecutingCraftingJob currentJob,
                                               ExecutingCraftingJobExtension extension,
                                               KeyCounter expectedOutputs) {
-        for (var output : expectedOutputs) {
+        for (var outputIterator3 = KeyCounterOps.fastIterator(expectedOutputs); outputIterator3.hasNext(); ) {
+            var output = outputIterator3.next();
             if (!output.getKey().matches(((ExecutingCraftingJobAccessor) currentJob).ae2cpi$getFinalOutput())) {
                 continue;
             }
@@ -558,7 +578,13 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
             return false;
         }
         var finalOutput = ((ExecutingCraftingJobAccessor) currentJob).ae2cpi$getFinalOutput();
-        return details.getOutputs().stream().anyMatch(output -> output.what().matches(finalOutput));
+        var outputList3 = ListTraversal.randomAccess(details.getOutputs());
+        Object[] outputElements3 = ListTraversal.elements(outputList3);
+        for (int outputIndex3 = 0, outputCount3 = outputList3.size(); outputIndex3 < outputCount3; outputIndex3++) {
+            var output = ListTraversal.get(outputList3, outputElements3, outputIndex3);
+            if (output.what().matches(finalOutput)) return true;
+        }
+        return false;
     }
 
     @Unique
@@ -566,8 +592,8 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
                                                      Level level, KeyCounter outputs, KeyCounter containerItems,
                                                      int multiplier) {
         if (!PseudoPatternDetails.isPseudo(details)
-            && PseudoPatternDetails.unwrap(details) instanceof appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern assembler) {
-            return com.ae2cpi.crafting.CraftingAssemblerSimulation.extractInputs(assembler, source, level,
+            && PseudoPatternDetails.unwrap(details) instanceof IMolecularAssemblerSupportedPattern assembler) {
+            return CraftingAssemblerSimulation.extractInputs(assembler, source, level,
                 outputs, containerItems, multiplier);
         }
         var inputs = details.getInputs();
@@ -593,7 +619,10 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
                 return null;
             }
         }
-        for (var output : details.getOutputs()) {
+        var outputList4 = ListTraversal.randomAccess(details.getOutputs());
+        Object[] outputElements4 = ListTraversal.elements(outputList4);
+        for (int outputIndex4 = 0, outputCount4 = outputList4.size(); outputIndex4 < outputCount4; outputIndex4++) {
+            var output = ListTraversal.get(outputList4, outputElements4, outputIndex4);
             outputs.add(output.what(), LongMath.saturatedMultiply(output.amount(), multiplier));
         }
         return holder;
@@ -632,7 +661,8 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
             return;
         }
         var storage = grid.getStorageService().getInventory();
-        for (var entry : tracking.realExtracted()) {
+        for (var entryIterator2 = KeyCounterOps.fastIterator(tracking.realExtracted()); entryIterator2.hasNext(); ) {
+            var entry = entryIterator2.next();
             long inserted = storage.insert(entry.getKey(), entry.getLongValue(), Actionable.MODULATE,
                 cluster.getSrc());
             if (inserted < entry.getLongValue()) {

@@ -4,7 +4,6 @@ import appeng.api.config.Actionable;
 import appeng.api.config.FuzzyMode;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.KeyCounter;
-
 import appeng.crafting.inv.ICraftingInventory;
 import com.google.common.math.LongMath;
 import it.unimi.dsi.fastutil.objects.ObjectLinkedOpenHashSet;
@@ -85,7 +84,8 @@ final class CraftingAssemblerBatch {
     }
 
     long repeats(ICraftingInventory inventory, long limit) {
-        for (var entry : peak) {
+        for (var entryIterator = KeyCounterOps.fastIterator(peak); entryIterator.hasNext(); ) {
+            var entry = entryIterator.next();
             long held = inventory.extract(entry.getKey(), Long.MAX_VALUE, Actionable.SIMULATE);
             if (held < entry.getLongValue()) return 0;
             long loss = -delta.get(entry.getKey());

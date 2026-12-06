@@ -1,6 +1,7 @@
 package com.ae2cpi.crafting;
 
 import appeng.api.crafting.IPatternDetails;
+import com.ae2cpi.util.MapTraversal;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.AbstractMap;
@@ -36,7 +37,7 @@ public final class CraftingTaskMapView extends AbstractMap<IPatternDetails, Obje
         return new AbstractSet<>() {
             @Override
             public @NotNull Iterator<Entry<IPatternDetails, Object>> iterator() {
-                return new CombinedIterator(nativeTasks.entrySet().iterator(), mergedTasks.entrySet().iterator());
+                return new CombinedIterator(MapTraversal.fastIterator(nativeTasks), MapTraversal.fastIterator(mergedTasks));
             }
 
             @Override

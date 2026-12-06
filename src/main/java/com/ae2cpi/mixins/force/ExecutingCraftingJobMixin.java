@@ -15,22 +15,28 @@ import appeng.crafting.execution.ExecutingCraftingJob;
 import appeng.crafting.inv.ICraftingInventory;
 import appeng.crafting.inv.ListCraftingInventory;
 import com.ae2cpi.crafting.CraftingCompatibilityRegistry;
-import com.ae2cpi.crafting.CraftingPlan;
-import com.ae2cpi.crafting.CraftingTaskMapView;
-import com.ae2cpi.crafting.CraftingSeedReservations;
 import com.ae2cpi.crafting.CraftingDispatchOrder;
-import com.ae2cpi.force.ForceCraftingPlanView;
+import com.ae2cpi.crafting.CraftingPlan;
+import com.ae2cpi.crafting.CraftingSeedReservations;
+import com.ae2cpi.crafting.CraftingTaskMapView;
 import com.ae2cpi.crafting.ExecutingCraftingJobExtension;
 import com.ae2cpi.crafting.ExecutingCraftingJobNbt;
 import com.ae2cpi.crafting.ExecutingCraftingJobState;
 import com.ae2cpi.crafting.ExecutingCraftingTaskExtension;
+import com.ae2cpi.crafting.KeyCounterOps;
 import com.ae2cpi.crafting.MergedCraftingTask;
 import com.ae2cpi.crafting.MergedPlanDelta;
 import com.ae2cpi.crafting.PseudoPatternDetails;
 import com.ae2cpi.crafting.TemporaryProviderPlan;
 import com.ae2cpi.crafting.TemporaryPseudoCraftingProvider;
+import com.ae2cpi.force.ForceCraftingPlanView;
+import com.ae2cpi.util.ListTraversal;
+import com.ae2cpi.util.MapTraversal;
 import com.google.common.math.LongMath;
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
+import it.unimi.dsi.fastutil.objects.Object2LongMaps;
+import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -48,17 +54,15 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 @Mixin(ExecutingCraftingJob.class)
 public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobExtension {
     @Unique
-    private final Map<AEItemKey, TemporaryPseudoCraftingProvider> ae2cpi$temporaryProviders = new HashMap<>();
+    private final Map<AEItemKey, TemporaryPseudoCraftingProvider> ae2cpi$temporaryProviders = new Object2ObjectOpenHashMap<>();
     @Unique
-    private final Map<IPatternDetails, MergedCraftingTask> ae2cpi$mergedTasks = new HashMap<>();
+    private final Map<IPatternDetails, MergedCraftingTask> ae2cpi$mergedTasks = new Object2ObjectOpenHashMap<>();
     @Shadow
     @Final
     ListCraftingInventory waitingFor;
@@ -118,7 +122,8 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
                                                 CallbackInfo callback) {
         ae2cpi$decodedTaskPseudo = new ArrayDeque<>();
         ListTag serializedTasks = data.getList("tasks", Tag.TAG_COMPOUND);
-        for (int i = 0; i < serializedTasks.size(); i++) {
+        int serializedTasksSize = serializedTasks.size();
+        for (int i = 0; i < serializedTasksSize; i++) {
             ae2cpi$decodedTaskPseudo.add(serializedTasks.getCompound(i)
                                                         .getBoolean(ExecutingCraftingJobNbt.PSEUDO));
         }
@@ -148,7 +153,8 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
         ae2cpi$decodedTaskPseudo = null;
         var level = ((CraftingCpuLogicAccessor) cpu).ae2cpi$getCluster().getLevel();
         ListTag mergedTasks = data.getList(ExecutingCraftingJobNbt.MERGED_TASKS, Tag.TAG_COMPOUND);
-        for (int i = 0; i < mergedTasks.size(); i++) {
+        int mergedTasksSize = mergedTasks.size();
+        for (int i = 0; i < mergedTasksSize; i++) {
             var item = mergedTasks.getCompound(i);
             var definition = AEItemKey.fromTag(registries, item);
             var details = definition == null ? null : PatternDetailsHelper.decodePattern(definition, level);
@@ -168,7 +174,8 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
             finalOutput == null ? 0 : finalOutput.amount());
 
         ListTag temporaryPatterns = data.getList(ExecutingCraftingJobNbt.TEMPORARY_PATTERNS, Tag.TAG_COMPOUND);
-        for (int i = 0; i < temporaryPatterns.size(); i++) {
+        int temporaryPatternsSize = temporaryPatterns.size();
+        for (int i = 0; i < temporaryPatternsSize; i++) {
             var definition = AEItemKey.fromTag(registries, temporaryPatterns.getCompound(i));
             var details = definition == null ? null : PatternDetailsHelper.decodePattern(definition, level);
             if (details != null) {
@@ -177,9 +184,10 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
         }
         if (data.contains("ae2cpi$dispatchOrder", Tag.TAG_LIST)) {
             var definitions = data.getList("ae2cpi$dispatchPatterns", Tag.TAG_COMPOUND);
-            var patterns = new ArrayList<IPatternDetails>();
+            var patterns = new ObjectArrayList<IPatternDetails>();
             var taskView = ae2cpi$tasks();
-            for (int i = 0; i < definitions.size(); i++) {
+            int definitionsSize = definitions.size();
+            for (int i = 0; i < definitionsSize; i++) {
                 var item = definitions.getCompound(i);
                 var key = AEItemKey.fromTag(registries, item);
                 var pattern = key == null ? null : PatternDetailsHelper.decodePattern(key, level);
@@ -208,13 +216,15 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
 
         ListTag serializedTasks = data.getList("tasks", Tag.TAG_COMPOUND);
         var taskIterator = tasks.keySet().iterator();
-        for (int i = 0; i < serializedTasks.size() && taskIterator.hasNext(); i++) {
+        int serializedTasksSize2 = serializedTasks.size();
+        for (int i = 0; i < serializedTasksSize2 && taskIterator.hasNext(); i++) {
             serializedTasks.getCompound(i).putBoolean(
                 ExecutingCraftingJobNbt.PSEUDO, PseudoPatternDetails.isPseudo(taskIterator.next()));
         }
 
         ListTag mergedTasks = new ListTag();
-        for (var entry : ae2cpi$mergedTasks.entrySet()) {
+        for (var entryIterator3 = MapTraversal.fastIterator(ae2cpi$mergedTasks); entryIterator3.hasNext(); ) {
+            var entry = entryIterator3.next();
             var item = PseudoPatternDetails.unwrap(entry.getKey()).getDefinition().toTag(registries);
             item.putLong(ExecutingCraftingJobNbt.CRAFTING_PROGRESS, entry.getValue().ae2cpi$getValue());
             item.putBoolean(ExecutingCraftingJobNbt.PSEUDO, PseudoPatternDetails.isPseudo(entry.getKey()));
@@ -228,9 +238,12 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
         }
         data.put(ExecutingCraftingJobNbt.TEMPORARY_PATTERNS, temporaryPatterns);
         if (ae2cpi$dispatch != null) {
-            var patterns = new ArrayList<>(ae2cpi$tasks().keySet());
+            var patterns = new ObjectArrayList<>(ae2cpi$tasks().keySet());
             var definitions = new ListTag();
-            for (var pattern : patterns) {
+            var patternList = patterns;
+            Object[] patternElements = patternList.elements();
+            for (int patternIndex = 0, patternCount = patternList.size(); patternIndex < patternCount; patternIndex++) {
+                var pattern = ((IPatternDetails) patternElements[patternIndex]);
                 var definition = PseudoPatternDetails.unwrap(pattern).getDefinition().toTag(registries);
                 definition.putBoolean(ExecutingCraftingJobNbt.PSEUDO, PseudoPatternDetails.isPseudo(pattern));
                 definitions.add(definition);
@@ -300,10 +313,16 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
             throw new IllegalArgumentException("Cannot merge crafting jobs with different final outputs");
         }
 
-        var temporaryProviders = new HashMap<AEItemKey, TemporaryPseudoCraftingProvider>();
+        var temporaryProviders = new Object2ObjectOpenHashMap<AEItemKey, TemporaryPseudoCraftingProvider>();
         if (plan instanceof TemporaryProviderPlan temporaryPlan) {
-            for (var provider : temporaryPlan.ae2cpi$temporaryProviders()) {
-                for (var pattern : provider.getAvailablePatterns()) {
+            var providerList = ListTraversal.randomAccess(temporaryPlan.ae2cpi$temporaryProviders());
+            Object[] providerElements = ListTraversal.elements(providerList);
+            for (int providerIndex = 0, providerCount = providerList.size(); providerIndex < providerCount; providerIndex++) {
+                var provider = ListTraversal.get(providerList, providerElements, providerIndex);
+                var patternList2 = ListTraversal.randomAccess(provider.getAvailablePatterns());
+                Object[] patternElements2 = ListTraversal.elements(patternList2);
+                for (int patternIndex2 = 0, patternCount2 = patternList2.size(); patternIndex2 < patternCount2; patternIndex2++) {
+                    var pattern = ListTraversal.get(patternList2, patternElements2, patternIndex2);
                     var pseudo = PseudoPatternDetails.wrap(PseudoPatternDetails.unwrap(pattern));
                     temporaryProviders.put(PseudoPatternDetails.unwrap(pseudo).getDefinition(),
                         new TemporaryPseudoCraftingProvider(pseudo));
@@ -311,25 +330,31 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
             }
         }
 
-        var waitingDeltas = new ArrayList<MergedPlanDelta.Waiting>();
-        for (var entry : plan.emittedItems()) {
+        var waitingDeltas = new ObjectArrayList<MergedPlanDelta.Waiting>();
+        for (var entryIterator = KeyCounterOps.fastIterator(plan.emittedItems()); entryIterator.hasNext(); ) {
+            var entry = entryIterator.next();
             waitingDeltas.add(new MergedPlanDelta.Waiting(
                 entry.getKey(), entry.getLongValue(), entry.getKey().getType()));
         }
-        for (var entry : remainingMissing) {
+        for (var entryIterator2 = KeyCounterOps.fastIterator(remainingMissing); entryIterator2.hasNext(); ) {
+            var entry = entryIterator2.next();
             waitingDeltas.add(new MergedPlanDelta.Waiting(
                 entry.getKey(), entry.getLongValue(), entry.getKey().getType()));
         }
 
         var patternTimes = plan.patternTimes();
-        var taskDeltas = new ArrayList<MergedPlanDelta.Task>(patternTimes.size());
+        var taskDeltas = new ObjectArrayList<MergedPlanDelta.Task>(patternTimes.size());
         if (patternTimes instanceof Object2LongMap<?> primitivePatternTimes) {
-            for (var entry : primitivePatternTimes.object2LongEntrySet()) {
+            for (var entryIterator4 = Object2LongMaps.fastIterator(primitivePatternTimes); entryIterator4.hasNext(); ) {
+                var entry = entryIterator4.next();
                 var pattern = (IPatternDetails) entry.getKey();
                 long times = entry.getLongValue();
                 var outputs = pattern.getOutputs();
-                var outputWork = new ArrayList<MergedPlanDelta.Output>(outputs.size());
-                for (var output : outputs) {
+                var outputWork = new ObjectArrayList<MergedPlanDelta.Output>(outputs.size());
+                var outputList = ListTraversal.randomAccess(outputs);
+                Object[] outputElements = ListTraversal.elements(outputList);
+                for (int outputIndex = 0, outputCount = outputList.size(); outputIndex < outputCount; outputIndex++) {
+                    var output = ListTraversal.get(outputList, outputElements, outputIndex);
                     long amount = LongMath.saturatedMultiply(output.amount(),
                         LongMath.saturatedMultiply(times, output.what().getAmountPerUnit()));
                     outputWork.add(new MergedPlanDelta.Output(amount, output.what().getType()));
@@ -337,12 +362,16 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
                 taskDeltas.add(new MergedPlanDelta.Task(pattern, times, List.copyOf(outputWork)));
             }
         } else {
-            for (var entry : patternTimes.entrySet()) {
+            for (var entryIterator5 = MapTraversal.fastIterator(patternTimes); entryIterator5.hasNext(); ) {
+                var entry = entryIterator5.next();
                 var pattern = entry.getKey();
                 long times = entry.getValue();
                 var outputs = pattern.getOutputs();
-                var outputWork = new ArrayList<MergedPlanDelta.Output>(outputs.size());
-                for (var output : outputs) {
+                var outputWork = new ObjectArrayList<MergedPlanDelta.Output>(outputs.size());
+                var outputList2 = ListTraversal.randomAccess(outputs);
+                Object[] outputElements2 = ListTraversal.elements(outputList2);
+                for (int outputIndex2 = 0, outputCount2 = outputList2.size(); outputIndex2 < outputCount2; outputIndex2++) {
+                    var output = ListTraversal.get(outputList2, outputElements2, outputIndex2);
                     long amount = LongMath.saturatedMultiply(output.amount(),
                         LongMath.saturatedMultiply(times, output.what().getAmountPerUnit()));
                     outputWork.add(new MergedPlanDelta.Output(amount, output.what().getType()));
@@ -375,13 +404,19 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
         ae2cpi$planBytes = LongMath.saturatedAdd(ae2cpi$planBytes, plan.bytes());
         ae2cpi$temporaryProviders.putAll(temporaryProviders);
 
-        for (var delta : waitingDeltas) {
+        var deltaList = waitingDeltas;
+        Object[] deltaElements = deltaList.elements();
+        for (int deltaIndex = 0, deltaCount = deltaList.size(); deltaIndex < deltaCount; deltaIndex++) {
+            var delta = ((MergedPlanDelta.Waiting) deltaElements[deltaIndex]);
             waitingFor.insert(delta.key(), delta.amount(), Actionable.MODULATE);
             ((ElapsedTimeTrackerAccessor) timeTracker).ae2cpi$addMaxItems(delta.amount(), delta.type());
         }
         ae2cpi$reservations = null;
         var taskView = ae2cpi$tasks();
-        for (var delta : taskDeltas) {
+        var deltaList2 = taskDeltas;
+        Object[] deltaElements2 = deltaList2.elements();
+        for (int deltaIndex2 = 0, deltaCount2 = deltaList2.size(); deltaIndex2 < deltaCount2; deltaIndex2++) {
+            var delta = ((MergedPlanDelta.Task) deltaElements2[deltaIndex2]);
             var canonicalPattern = ae2cpi$findCanonicalTaskPattern(taskView, delta.pattern());
             var task = canonicalPattern == null
                 ? null
@@ -392,7 +427,10 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
                 ae2cpi$mergedTasks.put(canonicalPattern, (MergedCraftingTask) task);
             }
             task.ae2cpi$setValue(LongMath.saturatedAdd(task.ae2cpi$getValue(), delta.times()));
-            for (var work : delta.outputs()) {
+            var workList = ListTraversal.randomAccess(delta.outputs());
+            Object[] workElements = ListTraversal.elements(workList);
+            for (int workIndex = 0, workCount = workList.size(); workIndex < workCount; workIndex++) {
+                var work = ListTraversal.get(workList, workElements, workIndex);
                 ((ElapsedTimeTrackerAccessor) timeTracker).ae2cpi$addMaxItems(work.amount(), work.type());
             }
         }
@@ -428,8 +466,14 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
         ae2cpi$remainingIntermediateFinalOutput = plan instanceof CraftingPlan craftingPlan
             ? craftingPlan.intermediateForSubmission(waitingForFinalInput) : 0;
         if (plan instanceof TemporaryProviderPlan temporaryPlan) {
-            for (ICraftingProvider provider : temporaryPlan.ae2cpi$temporaryProviders()) {
-                for (IPatternDetails pattern : provider.getAvailablePatterns()) {
+            var providerList2 = ListTraversal.randomAccess(temporaryPlan.ae2cpi$temporaryProviders());
+            Object[] providerElements2 = ListTraversal.elements(providerList2);
+            for (int providerIndex2 = 0, providerCount2 = providerList2.size(); providerIndex2 < providerCount2; providerIndex2++) {
+                ICraftingProvider provider = ListTraversal.get(providerList2, providerElements2, providerIndex2);
+                var patternList3 = ListTraversal.randomAccess(provider.getAvailablePatterns());
+                Object[] patternElements3 = ListTraversal.elements(patternList3);
+                for (int patternIndex3 = 0, patternCount3 = patternList3.size(); patternIndex3 < patternCount3; patternIndex3++) {
+                    IPatternDetails pattern = ListTraversal.get(patternList3, patternElements3, patternIndex3);
                     ae2cpi$addTemporaryPattern(pattern);
                 }
             }

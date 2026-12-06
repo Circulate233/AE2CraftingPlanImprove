@@ -1,6 +1,7 @@
 package com.ae2cpi.crafting.graph;
 
 import appeng.api.stacks.AEKey;
+import com.ae2cpi.crafting.KeyAmounts;
 import org.jetbrains.annotations.Nullable;
 
 public final class CraftingGraphEdge {
@@ -8,6 +9,9 @@ public final class CraftingGraphEdge {
     private final long amountPerCraft;
     private final @Nullable CraftingGraphNode producer;
     private final boolean pseudoLane;
+    private long returnedPerCraft;
+    private long nativeAmountPerCraft;
+    private long extractionUnit = 1;
     private boolean cycleCut;
     private long seedDemand;
     private long seedRequired;
@@ -19,6 +23,7 @@ public final class CraftingGraphEdge {
                              @Nullable CraftingGraphNode producer, boolean pseudoLane) {
         this.inputKey = inputKey;
         this.amountPerCraft = amountPerCraft;
+        this.nativeAmountPerCraft = amountPerCraft;
         this.producer = producer;
         this.pseudoLane = pseudoLane;
     }
@@ -29,6 +34,35 @@ public final class CraftingGraphEdge {
 
     public long amountPerCraft() {
         return amountPerCraft;
+    }
+
+    public void setNativeAmountPerCraft(long amount) {
+        if (amount < 0) throw new IllegalArgumentException("Negative native input quantity");
+        nativeAmountPerCraft = amount;
+    }
+
+    public long nativeAmountPerCraft() {
+        return nativeAmountPerCraft;
+    }
+
+    public void setReturnedPerCraft(long amount, long extractionUnit) {
+        this.returnedPerCraft = Math.min(nativeAmountPerCraft, Math.max(0, amount));
+        this.extractionUnit = extractionUnit;
+    }
+
+    public long reusedForCrafts(long crafts) {
+        if (crafts <= 1 || returnedPerCraft == 0) return 0;
+        long reusable = KeyAmounts.multiply(inputKey, returnedPerCraft, crafts - 1);
+        return reusable - reusable % extractionUnit;
+    }
+
+    public long requiredForCrafts(long crafts) {
+        if (crafts <= 0) return 0;
+        if (returnedPerCraft == 0) return KeyAmounts.multiply(inputKey, nativeAmountPerCraft, crafts);
+        long needed = KeyAmounts.add(inputKey, nativeAmountPerCraft,
+            KeyAmounts.multiply(inputKey, nativeAmountPerCraft - returnedPerCraft, crafts - 1));
+        long remainder = needed % extractionUnit;
+        return remainder == 0 ? needed : KeyAmounts.add(inputKey, needed, extractionUnit - remainder);
     }
 
     public @Nullable CraftingGraphNode producer() {

@@ -11,6 +11,9 @@ import com.ae2cpi.crafting.CraftingPlanningSnapshot;
 import com.ae2cpi.crafting.CraftingProviderRevision;
 import com.ae2cpi.crafting.CraftingProviderSnapshot;
 import com.ae2cpi.crafting.execution.CraftingSupplierLocator;
+import com.ae2cpi.util.MapTraversal;
+import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -20,8 +23,6 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.util.Collection;
-import java.util.HashMap;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -51,7 +52,7 @@ public abstract class NetworkCraftingProvidersMixin implements CraftingProviderR
 
     @Unique
     private final Map<ICraftingProvider, CraftingPlanningSnapshot.ProviderInfo> ae2cpi$providerInfo =
-        new IdentityHashMap<>();
+        new Reference2ObjectOpenHashMap<>();
 
     /**
      * Provider mutations all funnel through the four add/remove methods (provider nodes, global providers, and pattern
@@ -94,13 +95,14 @@ public abstract class NetworkCraftingProvidersMixin implements CraftingProviderR
 
     @Unique
     private void ae2cpi$rebuildSnapshot() {
-        var snapshot = new HashMap<IPatternDetails, List<ICraftingProvider>>(this.craftingMethods.size());
-        for (var entry : this.craftingMethods.entrySet()) {
+        var snapshot = new Object2ObjectOpenHashMap<IPatternDetails, List<ICraftingProvider>>(this.craftingMethods.size());
+        for (var entryIterator = MapTraversal.fastIterator(this.craftingMethods); entryIterator.hasNext(); ) {
+            var entry = entryIterator.next();
             snapshot.put(entry.getKey(),
                 List.copyOf(((CraftingProviderListAccessor) entry.getValue()).ae2cpi$getProviders()));
         }
         this.ae2cpi$providerSnapshot = Map.copyOf(snapshot);
-        var patternsByOutput = new HashMap<AEKey, List<IPatternDetails>>(this.craftableItems.size());
+        var patternsByOutput = new Object2ObjectOpenHashMap<AEKey, List<IPatternDetails>>(this.craftableItems.size());
         for (var output : this.craftableItems.keySet()) {
             patternsByOutput.put(output, List.copyOf(getCraftingFor(output)));
         }

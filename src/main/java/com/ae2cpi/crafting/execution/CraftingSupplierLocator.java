@@ -7,12 +7,13 @@ import appeng.api.networking.crafting.ICraftingProvider;
 import appeng.api.parts.IPartHost;
 import appeng.api.stacks.AEKey;
 import appeng.parts.AEBasePart;
+import com.ae2cpi.util.ListTraversal;
+import it.unimi.dsi.fastutil.objects.ObjectLinkedOpenHashSet;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.function.Function;
 
@@ -24,7 +25,7 @@ public final class CraftingSupplierLocator {
         AEKey target, Iterable<IPatternDetails> patterns,
         Function<IPatternDetails, Iterable<ICraftingProvider>> providersForPattern,
         Function<ICraftingProvider, @Nullable CraftingSupplierLocation> locationResolver) {
-        var locations = new LinkedHashSet<CraftingSupplierLocation>();
+        var locations = new ObjectLinkedOpenHashSet<CraftingSupplierLocation>();
         for (var pattern : patterns) {
             if (!patternProducesTarget(pattern, target)) {
                 continue;
@@ -56,11 +57,17 @@ public final class CraftingSupplierLocator {
     }
 
     public static boolean patternProducesTarget(IPatternDetails pattern, AEKey target) {
-        return pattern.getOutputs().stream().anyMatch(target::matches);
+        var outputList = ListTraversal.randomAccess(pattern.getOutputs());
+        Object[] outputElements = ListTraversal.elements(outputList);
+        for (int outputIndex = 0, outputCount = outputList.size(); outputIndex < outputCount; outputIndex++) {
+            var output = ListTraversal.get(outputList, outputElements, outputIndex);
+            if (target.matches(output)) return true;
+        }
+        return false;
     }
 
     static <T> List<T> distinctInEncounterOrder(Iterable<T> values) {
-        var distinct = new LinkedHashSet<T>();
+        var distinct = new ObjectLinkedOpenHashSet<T>();
         for (var value : values) {
             distinct.add(value);
         }

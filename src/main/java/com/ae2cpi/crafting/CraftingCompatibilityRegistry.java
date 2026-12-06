@@ -3,18 +3,23 @@ package com.ae2cpi.crafting;
 import appeng.api.crafting.IPatternDetails;
 import appeng.api.networking.crafting.ICraftingProvider;
 import appeng.api.networking.crafting.ICraftingSimulationRequester;
+import appeng.crafting.pattern.AEProcessingPattern;
 import com.ae2cpi.temporary.TemporaryPseudoCraftingRequester;
-
+import com.ae2cpi.util.ListTraversal;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import it.unimi.dsi.fastutil.objects.ObjectLists;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.stream.Stream;
 
 /**
  * Compatibility hooks for fork-only providers, patterns and pseudo-pattern semantics.
  */
 public final class CraftingCompatibilityRegistry {
+    public static boolean supportsStaticExecution(IPatternDetails pattern) {
+        return pattern instanceof AEProcessingPattern || pattern instanceof StaticProcessingPattern;
+    }
     private static final CopyOnWriteArrayList<Extension> EXTENSIONS = new CopyOnWriteArrayList<>();
     private static final AtomicLong REVISION = new AtomicLong();
 
@@ -46,8 +51,14 @@ public final class CraftingCompatibilityRegistry {
         if (EXTENSIONS.isEmpty()) {
             return temporary;
         }
-        return Stream.concat(temporary.stream(),
-            EXTENSIONS.stream().flatMap(extension -> extension.additionalPatterns(requester).stream())).toList();
+        var result = new ObjectArrayList<IPatternDetails>(temporary);
+        var extensionList = ListTraversal.randomAccess(EXTENSIONS);
+        Object[] extensionElements = ListTraversal.elements(extensionList);
+        for (int extensionIndex = 0, extensionCount = extensionList.size(); extensionIndex < extensionCount; extensionIndex++) {
+            var extension = ListTraversal.get(extensionList, extensionElements, extensionIndex);
+            result.addAll(extension.additionalPatterns(requester));
+        }
+        return ObjectLists.unmodifiable(result);
     }
 
     public static List<ICraftingProvider> additionalProviders(ICraftingSimulationRequester requester) {
@@ -57,8 +68,14 @@ public final class CraftingCompatibilityRegistry {
         if (EXTENSIONS.isEmpty()) {
             return temporary;
         }
-        return Stream.concat(temporary.stream(),
-            EXTENSIONS.stream().flatMap(extension -> extension.additionalProviders(requester).stream())).toList();
+        var result = new ObjectArrayList<ICraftingProvider>(temporary);
+        var extensionList2 = ListTraversal.randomAccess(EXTENSIONS);
+        Object[] extensionElements2 = ListTraversal.elements(extensionList2);
+        for (int extensionIndex2 = 0, extensionCount2 = extensionList2.size(); extensionIndex2 < extensionCount2; extensionIndex2++) {
+            var extension = ListTraversal.get(extensionList2, extensionElements2, extensionIndex2);
+            result.addAll(extension.additionalProviders(requester));
+        }
+        return ObjectLists.unmodifiable(result);
     }
 
     public static boolean isPseudo(IPatternDetails pattern) {
@@ -68,7 +85,13 @@ public final class CraftingCompatibilityRegistry {
         if (EXTENSIONS.isEmpty()) {
             return false;
         }
-        return EXTENSIONS.stream().anyMatch(extension -> extension.isPseudo(pattern));
+        var extensionList3 = ListTraversal.randomAccess(EXTENSIONS);
+        Object[] extensionElements3 = ListTraversal.elements(extensionList3);
+        for (int extensionIndex3 = 0, extensionCount3 = extensionList3.size(); extensionIndex3 < extensionCount3; extensionIndex3++) {
+            var extension = ListTraversal.get(extensionList3, extensionElements3, extensionIndex3);
+            if (extension.isPseudo(pattern)) return true;
+        }
+        return false;
     }
 
     public static boolean isFinalOutputPseudo(IPatternDetails pattern) {
@@ -78,7 +101,13 @@ public final class CraftingCompatibilityRegistry {
         if (EXTENSIONS.isEmpty()) {
             return false;
         }
-        return EXTENSIONS.stream().anyMatch(extension -> extension.isFinalOutputPseudo(pattern));
+        var extensionList4 = ListTraversal.randomAccess(EXTENSIONS);
+        Object[] extensionElements4 = ListTraversal.elements(extensionList4);
+        for (int extensionIndex4 = 0, extensionCount4 = extensionList4.size(); extensionIndex4 < extensionCount4; extensionIndex4++) {
+            var extension = ListTraversal.get(extensionList4, extensionElements4, extensionIndex4);
+            if (extension.isFinalOutputPseudo(pattern)) return true;
+        }
+        return false;
     }
 
     public interface Extension {

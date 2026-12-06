@@ -3,6 +3,7 @@ package com.ae2cpi.crafting.graph;
 import appeng.api.crafting.IPatternDetails;
 import appeng.api.stacks.KeyCounter;
 import com.ae2cpi.crafting.ImprovedCraftingCalculation;
+import com.ae2cpi.crafting.KeyCounterOps;
 import com.ae2cpi.crafting.inv.CraftingSimulationDiff;
 import com.ae2cpi.crafting.inv.CraftingSimulationState;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
@@ -35,7 +36,7 @@ public final class LocalComponentPlan {
 
     private static KeyCounter copy(KeyCounter source) {
         var result = new KeyCounter();
-        result.addAll(source);
+        KeyCounterOps.addAll(result, source);
         return result;
     }
 

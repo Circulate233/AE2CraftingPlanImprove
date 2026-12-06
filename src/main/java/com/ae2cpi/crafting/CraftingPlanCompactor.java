@@ -1,32 +1,35 @@
 package com.ae2cpi.crafting;
 
-import appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern;
 import appeng.api.crafting.IPatternDetails;
+import appeng.api.stacks.AEItemKey;
 import appeng.api.stacks.AEKey;
-
 import appeng.api.stacks.GenericStack;
 import appeng.api.stacks.KeyCounter;
+import appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern;
 import appeng.core.AELog;
-
+import appeng.crafting.pattern.AECraftingPattern;
+import com.ae2cpi.util.ListTraversal;
 import com.google.common.math.LongMath;
-
 import it.unimi.dsi.fastutil.ints.Int2BooleanOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2LongLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2LongMap;
+import it.unimi.dsi.fastutil.ints.Int2LongMaps;
+import it.unimi.dsi.fastutil.ints.IntArrayFIFOQueue;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.ints.IntHeapPriorityQueue;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2LongLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
+import it.unimi.dsi.fastutil.objects.Object2LongMaps;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import net.minecraft.world.level.Level;
 import org.jetbrains.annotations.Nullable;
 
 import java.math.BigInteger;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.List;
@@ -46,10 +49,10 @@ final class CraftingPlanCompactor {
     private final ImprovedCraftingCalculation calculation;
     @Nullable
     private final Level level;
-    private final List<Recipe> recipes = new ArrayList<>();
+    private final List<Recipe> recipes = new ObjectArrayList<>();
     private final Object2IntOpenHashMap<AEKey> keyIndex = new Object2IntOpenHashMap<>();
-    private final List<AEKey> keys = new ArrayList<>();
-    private final List<List<Recipe>> producers = new ArrayList<>();
+    private final List<AEKey> keys = new ObjectArrayList<>();
+    private final List<List<Recipe>> producers = new ObjectArrayList<>();
     private final Map<Object, IntArrayList> groups = new Object2ObjectOpenHashMap<>();
     private boolean flexible;
     private boolean planBalanced = true;
@@ -93,11 +96,17 @@ final class CraftingPlanCompactor {
         }
         var primaryOutputs = new ObjectOpenHashSet<AEKey>();
         for (var pattern : plan.patternTimes().keySet()) {
-            for (var output : pattern.getOutputs()) primaryOutputs.add(output.what());
+            var outputList = ListTraversal.randomAccess(pattern.getOutputs());
+            Object[] outputElements = ListTraversal.elements(outputList);
+            for (int outputIndex = 0, outputCount = outputList.size(); outputIndex < outputCount; outputIndex++) {
+                var output = ListTraversal.get(outputList, outputElements, outputIndex);
+                primaryOutputs.add(output.what());
+            }
         }
         var used = new KeyCounter();
         boolean changed = false;
-        for (var entry : plan.usedItems()) {
+        for (var entryIterator = KeyCounterOps.fastIterator(plan.usedItems()); entryIterator.hasNext(); ) {
+            var entry = entryIterator.next();
             var key = entry.getKey();
             long amount = entry.getLongValue();
             if (returnedGroups.contains(key.getPrimaryKey()) && !primaryOutputs.contains(key)) {
@@ -124,7 +133,14 @@ final class CraftingPlanCompactor {
         }
         boolean craftableMissing = !plan.missingItems().isEmpty()
             && !calculation.getMissingProducers(plan.missingItems()).isEmpty();
-        if (!plan.missingItems().isEmpty() && plan.patternTimes().keySet().stream().anyMatch(IMolecularAssemblerSupportedPattern.class::isInstance)) {
+        boolean hasAssembler = false;
+        if (!plan.missingItems().isEmpty()) for (var pattern : plan.patternTimes().keySet()) {
+            if (pattern instanceof IMolecularAssemblerSupportedPattern) {
+                hasAssembler = true;
+                break;
+            }
+        }
+        if (hasAssembler) {
             // Discovery follows dependencies in tree order. The CPU can run a returning sibling before the
             // sibling that finally consumes its tool, so prove whether the discovered shortage is real.
             var supplied = plan.withContents(plan.usedItems(), plan.emittedItems(), new KeyCounter(), plan.patternTimes(), calculation);
@@ -241,6 +257,15 @@ final class CraftingPlanCompactor {
         }
     }
 
+    private static long total(KeyCounter counter) {
+        long total = 0;
+        for (var entryIterator2 = KeyCounterOps.fastIterator(counter); entryIterator2.hasNext(); ) {
+            Object2LongMap.Entry<AEKey> entry = entryIterator2.next();
+            total = LongMath.saturatedAdd(total, entry.getLongValue());
+        }
+        return total;
+    }
+
     /**
      * An allocation to one input variant is not a reservation on the CPU. In an acyclic plan, reserve the maximum
      * consumption of each available variant and propagate those demands once, from consumers to producers. This
@@ -252,20 +277,26 @@ final class CraftingPlanCompactor {
         int finalKey = this.keyIndex.getInt(plan.finalOutput().what());
         if (finalKey < 0 || this.producers.get(finalKey).size() != 1) return null;
         this.stock = new long[this.keys.size()];
+        var keysList = ListTraversal.randomAccess(this.keys);
+        Object[] keysElements = ListTraversal.elements(keysList);
         for (int key = 0; key < this.stock.length; key++) {
-            this.stock[key] = key == finalKey ? plan.usedItems().get(this.keys.get(key))
-                : Math.max(plan.usedItems().get(this.keys.get(key)), this.calculation.getNetworkAmount(this.keys.get(key)));
+            this.stock[key] = key == finalKey ? plan.usedItems().get(ListTraversal.get(keysList, keysElements, key))
+                : Math.max(plan.usedItems().get(ListTraversal.get(keysList, keysElements, key)), this.calculation.getNetworkAmount(ListTraversal.get(keysList, keysElements, key)));
         }
         var available = this.stock.clone();
         addAll(available, plan.emittedItems());
-        var inputs = new ArrayList<Int2LongLinkedOpenHashMap>(this.recipes.size());
-        var dependencies = new ArrayList<IntArrayList>(this.recipes.size());
+        var inputs = new ObjectArrayList<Int2LongLinkedOpenHashMap>(this.recipes.size());
+        var dependencies = new ObjectArrayList<IntArrayList>(this.recipes.size());
         var consumers = new int[this.recipes.size()];
-        for (var recipe : this.recipes) {
+        var recipeList = ListTraversal.randomAccess(this.recipes);
+        Object[] recipeElements = ListTraversal.elements(recipeList);
+        for (int recipeIndex = 0, recipeCount = recipeList.size(); recipeIndex < recipeCount; recipeIndex++) {
+            var recipe = ListTraversal.get(recipeList, recipeElements, recipeIndex);
             this.calculation.handlePausing();
             if (PseudoPatternDetails.isPseudo(recipe.pattern)
                 || recipe.pattern instanceof IMolecularAssemblerSupportedPattern assembler
-                && (!(assembler instanceof appeng.crafting.pattern.AECraftingPattern nativePattern) || nativePattern.canSubstitute() || nativePattern.canSubstituteFluids())) return null;
+                && (!(assembler instanceof AECraftingPattern nativePattern) || nativePattern.canSubstitute() || nativePattern.canSubstituteFluids()))
+                return null;
             for (int i = 0; i < recipe.keys.length; i++) {
                 if (recipe.in[i] > 0 && recipe.out[i] > 0) return null;
             }
@@ -285,7 +316,13 @@ final class CraftingPlanCompactor {
                 if (included.isEmpty()) included.add(this.keyIndex.getInt(possible[0].what()));
                 long amount = Math.multiplyExact(possible[0].amount(), input.getMultiplier());
                 for (int key : included) {
-                    bound.put(key, Math.addExact(bound.get(key), amount));
+                    long previous = bound.addTo(key, amount);
+                    try {
+                        Math.addExact(previous, amount);
+                    } catch (ArithmeticException overflow) {
+                        bound.addTo(key, -amount);
+                        throw overflow;
+                    }
                 }
             }
             inputs.add(bound);
@@ -305,16 +342,18 @@ final class CraftingPlanCompactor {
             dependencies.add(before);
         }
         var order = new IntArrayList();
+        var pending = new IntArrayFIFOQueue();
         for (int i = 0; i < consumers.length; i++) {
-            if (consumers[i] == 0) order.add(i);
+            if (consumers[i] == 0) pending.enqueue(i);
         }
         var demand = new long[this.keys.size()];
         var produced = new long[this.keys.size()];
         var times = new long[this.recipes.size()];
         demand[finalKey] = plan.finalOutput().amount();
-        for (int next = 0; next < order.size(); next++) {
+        while (!pending.isEmpty()) {
             this.calculation.handlePausing();
-            int index = order.getInt(next);
+            int index = pending.dequeueInt();
+            order.add(index);
             var recipe = this.recipes.get(index);
             long crafts = recipe.limit;
             for (int i = 0; i < recipe.keys.length; i++) {
@@ -328,12 +367,16 @@ final class CraftingPlanCompactor {
                 int key = recipe.keys[i];
                 produced[key] = Math.addExact(produced[key], Math.multiplyExact(recipe.out[i], crafts));
             }
-            for (var input : inputs.get(index).int2LongEntrySet()) {
+            for (var inputIterator = Int2LongMaps.fastIterator(inputs.get(index)); inputIterator.hasNext(); ) {
+                var input = inputIterator.next();
                 int key = input.getIntKey();
                 demand[key] = Math.addExact(demand[key], Math.multiplyExact(input.getLongValue(), crafts));
             }
-            for (int producer : dependencies.get(index)) {
-                if (--consumers[producer] == 0) order.add(producer);
+            var producerList = ListTraversal.randomAccess(dependencies.get(index));
+            Object[] producerElements = ListTraversal.elements(producerList);
+            for (int producerIndex = 0, producerCount = producerList.size(); producerIndex < producerCount; producerIndex++) {
+                int producer = ListTraversal.get(producerList, producerElements, producerIndex);
+                if (--consumers[producer] == 0) pending.enqueue(producer);
             }
         }
         if (order.size() != this.recipes.size()) return null;
@@ -356,8 +399,8 @@ final class CraftingPlanCompactor {
      */
     private boolean prepare(CraftingPlan plan) {
         var included = new ObjectOpenHashSet<IPatternDetails>();
-        for (Object2LongMap.Entry<IPatternDetails> entry : plan.patternTimes()
-                                                               .object2LongEntrySet()) {
+        for (var entryIterator3 = Object2LongMaps.fastIterator(plan.patternTimes()); entryIterator3.hasNext(); ) {
+            Object2LongMap.Entry<IPatternDetails> entry = entryIterator3.next();
             if (entry.getLongValue() <= 0) continue;
             final Recipe recipe = Recipe.of(entry.getKey(), entry.getLongValue(), this);
             if (recipe == null) {
@@ -392,10 +435,15 @@ final class CraftingPlanCompactor {
         if (finalKey < 0) {
             return plan;
         }
-        for (int key = 0; key < this.producers.size(); key++) {
-            final AEKey what = this.keys.get(key);
+        var producersList = ListTraversal.randomAccess(this.producers);
+        Object[] producersElements = ListTraversal.elements(producersList);
+        int producersSize = producersList.size();
+        var keysList2 = ListTraversal.randomAccess(this.keys);
+        Object[] keysElements2 = ListTraversal.elements(keysList2);
+        for (int key = 0; key < producersSize; key++) {
+            final AEKey what = ListTraversal.get(keysList2, keysElements2, key);
             // A pattern made for the key comes before those that only make it on the side
-            this.producers.get(key)
+            ListTraversal.get(producersList, producersElements, key)
                           .sort((a, b) -> Boolean.compare(!a.makesFirst(what), !b.makesFirst(what)));
         }
         this.rank = rankFrom(finalKey);
@@ -406,9 +454,11 @@ final class CraftingPlanCompactor {
         this.stock = new long[this.keys.size()];
         final long[] planUsed = new long[this.keys.size()];
         addAll(planUsed, plan.usedItems());
+        var keysList3 = ListTraversal.randomAccess(this.keys);
+        Object[] keysElements3 = ListTraversal.elements(keysList3);
         for (int key = 0; key < this.stock.length; key++) {
             this.stock[key] = key == finalKey ? planUsed[key]
-                : Math.max(planUsed[key], this.calculation.getNetworkAmount(this.keys.get(key)));
+                : Math.max(planUsed[key], this.calculation.getNetworkAmount(ListTraversal.get(keysList3, keysElements3, key)));
         }
         final long[] available = this.stock.clone();
         addAll(available, plan.emittedItems());
@@ -419,7 +469,10 @@ final class CraftingPlanCompactor {
                 .amount());
 
         final long[] limits = new long[this.recipes.size()];
-        for (Recipe recipe : this.recipes) {
+        var recipeList2 = ListTraversal.randomAccess(this.recipes);
+        Object[] recipeElements2 = ListTraversal.elements(recipeList2);
+        for (int recipeIndex2 = 0, recipeCount2 = recipeList2.size(); recipeIndex2 < recipeCount2; recipeIndex2++) {
+            Recipe recipe = ListTraversal.get(recipeList2, recipeElements2, recipeIndex2);
             limits[recipe.index] = recipe.limit;
         }
         // Without variants a plan can be checked for balance as it is; with them, which variant each craft took is
@@ -427,7 +480,10 @@ final class CraftingPlanCompactor {
         if (!this.flexible) {
             final long[] planBalance = initial.clone();
             addAll(planBalance, plan.missingItems());
-            for (Recipe recipe : this.recipes) {
+            var recipeList3 = ListTraversal.randomAccess(this.recipes);
+            Object[] recipeElements3 = ListTraversal.elements(recipeList3);
+            for (int recipeIndex3 = 0, recipeCount3 = recipeList3.size(); recipeIndex3 < recipeCount3; recipeIndex3++) {
+                Recipe recipe = ListTraversal.get(recipeList3, recipeElements3, recipeIndex3);
                 recipe.apply(planBalance, recipe.limit);
             }
             for (int key = 0; key < planBalance.length; key++) {
@@ -512,7 +568,10 @@ final class CraftingPlanCompactor {
 
     private long consumedOf(int key, long[] times) {
         long consumed = 0;
-        for (Recipe recipe : this.recipes) {
+        var recipeList4 = ListTraversal.randomAccess(this.recipes);
+        Object[] recipeElements4 = ListTraversal.elements(recipeList4);
+        for (int recipeIndex4 = 0, recipeCount4 = recipeList4.size(); recipeIndex4 < recipeCount4; recipeIndex4++) {
+            Recipe recipe = ListTraversal.get(recipeList4, recipeElements4, recipeIndex4);
             for (int i = 0; i < recipe.keys.length; i++) {
                 if (recipe.keys[i] == key && recipe.in[i] > 0) {
                     consumed = Math.addExact(consumed, Math.multiplyExact(recipe.in[i], times[recipe.index]));
@@ -533,7 +592,10 @@ final class CraftingPlanCompactor {
             return keepOrFail(plan);
         }
         final long[] times = new long[this.recipes.size()];
-        for (Recipe recipe : this.recipes) {
+        var recipeList5 = ListTraversal.randomAccess(this.recipes);
+        Object[] recipeElements5 = ListTraversal.elements(recipeList5);
+        for (int recipeIndex5 = 0, recipeCount5 = recipeList5.size(); recipeIndex5 < recipeCount5; recipeIndex5++) {
+            Recipe recipe = ListTraversal.get(recipeList5, recipeElements5, recipeIndex5);
             times[recipe.index] = recipe.limit;
             for (Slot slot : recipe.slots) {
                 slot.allocation.clear();
@@ -568,7 +630,10 @@ final class CraftingPlanCompactor {
             return false;
         }
         final long[] times = new long[this.recipes.size()];
-        for (Recipe recipe : this.recipes) {
+        var recipeList6 = ListTraversal.randomAccess(this.recipes);
+        Object[] recipeElements6 = ListTraversal.elements(recipeList6);
+        for (int recipeIndex6 = 0, recipeCount6 = recipeList6.size(); recipeIndex6 < recipeCount6; recipeIndex6++) {
+            Recipe recipe = ListTraversal.get(recipeList6, recipeElements6, recipeIndex6);
             times[recipe.index] = recipe.limit;
         }
         this.stock = new long[this.keys.size()];
@@ -591,6 +656,12 @@ final class CraftingPlanCompactor {
         return true;
     }
 
+    private enum Replay {
+        DONE,
+        SHORT,
+        LIMIT
+    }
+
     private Replay replayGreedy(long[] times, long[] supply, long[] demand, long[] borrowed, int avoided)
         throws InterruptedException {
         this.steps = 0;
@@ -607,7 +678,10 @@ final class CraftingPlanCompactor {
         while (remaining > 0) {
             if (++rounds > MAX_REPLAY_ROUNDS) return Replay.LIMIT;
             boolean progress = false;
-            for (Recipe recipe : this.recipes) {
+            var recipeList7 = ListTraversal.randomAccess(this.recipes);
+            Object[] recipeElements7 = ListTraversal.elements(recipeList7);
+            for (int recipeIndex7 = 0, recipeCount7 = recipeList7.size(); recipeIndex7 < recipeCount7; recipeIndex7++) {
+                Recipe recipe = ListTraversal.get(recipeList7, recipeElements7, recipeIndex7);
                 while (left[recipe.index] > 0) {
                     final long crafts = recipe.slots.length == 0 ? recipe.runnable(inventory, left[recipe.index])
                         : prepareGreedyBatch(recipe, inventory, left[recipe.index], batch, avoided);
@@ -641,12 +715,6 @@ final class CraftingPlanCompactor {
         return Replay.DONE;
     }
 
-    private enum Replay {
-        DONE,
-        SHORT,
-        LIMIT
-    }
-
     private long prepareGreedyBatch(Recipe recipe, long[] inventory, long wanted, Batch batch, int avoided) {
         batch.reset(recipe);
         for (int s = 0; s < recipe.slots.length; s++) {
@@ -654,8 +722,11 @@ final class CraftingPlanCompactor {
             int chosen = -1;
             final IntArrayList candidates = candidates(slot);
             if (candidates.rem(avoided)) candidates.add(avoided);
-            for (int i = 0; i < candidates.size(); i++) {
-                final int variant = candidates.getInt(i);
+            var candidatesList = candidates;
+            int[] candidatesElements = candidatesList.elements();
+            int candidatesSize = candidatesList.size();
+            for (int i = 0; i < candidatesSize; i++) {
+                final int variant = candidatesElements[i];
                 if (variant < inventory.length && inventory[variant] >= slot.amount + batch.inputOf(variant)) {
                     chosen = variant;
                     break;
@@ -672,8 +743,19 @@ final class CraftingPlanCompactor {
         return batch.runnable(inventory, wanted);
     }
 
+    private static CraftingPlan withMissing(CraftingPlan plan, AEKey what, long amount,
+                                            ImprovedCraftingCalculation calculation) {
+        final KeyCounter missing = new KeyCounter();
+        KeyCounterOps.addAll(missing, plan.missingItems());
+        KeyAmounts.addTo(missing, what, amount);
+        return plan.withContents(plan.usedItems(), plan.emittedItems(), missing, plan.patternTimes(), calculation);
+    }
+
     private boolean borrowGreedy(long[] left, long[] inventory, long[] borrowed) {
-        for (Recipe recipe : this.recipes) {
+        var recipeList8 = ListTraversal.randomAccess(this.recipes);
+        Object[] recipeElements8 = ListTraversal.elements(recipeList8);
+        for (int recipeIndex8 = 0, recipeCount8 = recipeList8.size(); recipeIndex8 < recipeCount8; recipeIndex8++) {
+            Recipe recipe = ListTraversal.get(recipeList8, recipeElements8, recipeIndex8);
             if (left[recipe.index] <= 0) continue;
             boolean any = false;
             for (int i = 0; i < recipe.keys.length; i++) {
@@ -699,22 +781,6 @@ final class CraftingPlanCompactor {
             if (any) return true;
         }
         return false;
-    }
-
-    private static CraftingPlan withMissing(CraftingPlan plan, AEKey what, long amount,
-                                            ImprovedCraftingCalculation calculation) {
-        final KeyCounter missing = new KeyCounter();
-        KeyCounterOps.addAll(missing, plan.missingItems());
-        KeyAmounts.addTo(missing, what, amount);
-        return plan.withContents(plan.usedItems(), plan.emittedItems(), missing, plan.patternTimes(), calculation);
-    }
-
-    private static long total(KeyCounter counter) {
-        long total = 0;
-        for (Object2LongMap.Entry<AEKey> entry : counter) {
-            total = LongMath.saturatedAdd(total, entry.getLongValue());
-        }
-        return total;
     }
 
     private CraftingPlan keepOrFail(CraftingPlan plan) {
@@ -743,7 +809,7 @@ final class CraftingPlanCompactor {
             index = this.keys.size();
             this.keyIndex.put(key, index);
             this.keys.add(key);
-            this.producers.add(new ArrayList<>(1));
+            this.producers.add(new ObjectArrayList<>(1));
             this.groups.computeIfAbsent(key.getPrimaryKey(), k -> new IntArrayList(1))
                        .add(index);
             if (this.balance.length <= index) {
@@ -758,13 +824,16 @@ final class CraftingPlanCompactor {
         this.steps = 0;
         this.balance = Arrays.copyOf(initial, Math.max(initial.length, this.balance.length));
         this.shortfall = new long[this.balance.length];
-        for (Recipe recipe : this.recipes) {
+        var recipeList9 = ListTraversal.randomAccess(this.recipes);
+        Object[] recipeElements9 = ListTraversal.elements(recipeList9);
+        for (int recipeIndex9 = 0, recipeCount9 = recipeList9.size(); recipeIndex9 < recipeCount9; recipeIndex9++) {
+            Recipe recipe = ListTraversal.get(recipeList9, recipeElements9, recipeIndex9);
             for (Slot slot : recipe.slots) {
                 slot.allocation.clear();
                 slot.pending = 0;
             }
         }
-        final List<Slot> pending = new ArrayList<>();
+        final List<Slot> pending = new ObjectArrayList<>();
         final long[] times = new long[this.recipes.size()];
         // Keys closer to the requested output first, so a key is only raised once all of its consumers were, with
         // the whole shortfall known: raising it in pieces would round up every piece. Byproducts of crafts raised
@@ -786,14 +855,20 @@ final class CraftingPlanCompactor {
                 // early one may break up the variant a later one needed whole
                 pending.sort((a, b) -> Long.compare(b.amount, a.amount));
                 touched.clear();
-                for (Slot slot : pending) {
+                var slotList = ListTraversal.randomAccess(pending);
+                Object[] slotElements = ListTraversal.elements(slotList);
+                for (int slotIndex = 0, slotCount = slotList.size(); slotIndex < slotCount; slotIndex++) {
+                    Slot slot = ListTraversal.get(slotList, slotElements, slotIndex);
                     final long crafts = slot.pending;
                     slot.pending = 0;
                     if (!allocate(slot, crafts, touched)) return null;
                 }
                 pending.clear();
-                for (int i = 0; i < touched.size(); i++) {
-                    final int other = touched.getInt(i);
+                var touchedList = touched;
+                int[] touchedElements = touchedList.elements();
+                int touchedSize = touchedList.size();
+                for (int i = 0; i < touchedSize; i++) {
+                    final int other = touchedElements[i];
                     if (this.balance[other] < 0 && !queued.get(other)) {
                         queue.enqueue(other);
                         queued.set(other);
@@ -804,7 +879,10 @@ final class CraftingPlanCompactor {
             final int key = queue.dequeueInt();
             queued.clear(key);
 
-            for (Recipe recipe : this.producers.get(key)) {
+            var recipeList10 = ListTraversal.randomAccess(this.producers.get(key));
+            Object[] recipeElements10 = ListTraversal.elements(recipeList10);
+            for (int recipeIndex10 = 0, recipeCount10 = recipeList10.size(); recipeIndex10 < recipeCount10; recipeIndex10++) {
+                Recipe recipe = ListTraversal.get(recipeList10, recipeElements10, recipeIndex10);
                 if (this.balance[key] >= 0) break;
                 final long room = limits[recipe.index] - times[recipe.index];
                 final long net = recipe.net(key);
@@ -820,8 +898,11 @@ final class CraftingPlanCompactor {
                     if (slot.pending == 0) pending.add(slot);
                     slot.pending = Math.addExact(slot.pending, crafts);
                 }
-                for (int i = 0; i < touched.size(); i++) {
-                    final int other = touched.getInt(i);
+                var touchedList2 = touched;
+                int[] touchedElements2 = touchedList2.elements();
+                int touchedSize2 = touchedList2.size();
+                for (int i = 0; i < touchedSize2; i++) {
+                    final int other = touchedElements2[i];
                     if (this.balance[other] < 0 && !queued.get(other)) {
                         queue.enqueue(other);
                         queued.set(other);
@@ -844,12 +925,15 @@ final class CraftingPlanCompactor {
     }
 
     private void trim(long[] times) throws InterruptedException {
-        final List<Recipe> order = new ArrayList<>(this.recipes);
+        final List<Recipe> order = new ObjectArrayList<>(this.recipes);
         order.sort((a, b) -> Integer.compare(rankOf(a.firstOutput()), rankOf(b.firstOutput())));
         boolean changed = true;
         for (int pass = 0; changed && pass < 64; pass++) {
             changed = false;
-            for (Recipe recipe : order) {
+            var recipeList11 = ListTraversal.randomAccess(order);
+            Object[] recipeElements11 = ListTraversal.elements(recipeList11);
+            for (int recipeIndex11 = 0, recipeCount11 = recipeList11.size(); recipeIndex11 < recipeCount11; recipeIndex11++) {
+                Recipe recipe = ListTraversal.get(recipeList11, recipeElements11, recipeIndex11);
                 if (recipe.slots.length > 0 || times[recipe.index] <= 0) continue;
                 long removable = times[recipe.index];
                 for (int i = 0; i < recipe.keys.length && removable > 0; i++) {
@@ -901,15 +985,21 @@ final class CraftingPlanCompactor {
                 next.removeInt(top);
             }
         }
-        for (int i = 0; i < postOrder.size(); i++) {
-            result[postOrder.getInt(i)] = postOrder.size() - 1 - i;
+        var postOrderList = postOrder;
+        int[] postOrderElements = postOrderList.elements();
+        int postOrderSize = postOrderList.size();
+        for (int i = 0; i < postOrderSize; i++) {
+            result[postOrderElements[i]] = postOrder.size() - 1 - i;
         }
         return result;
     }
 
     private IntArrayList inputsOfProducers(int key) {
         final IntArrayList result = new IntArrayList();
-        for (Recipe recipe : this.producers.get(key)) {
+        var recipeList12 = ListTraversal.randomAccess(this.producers.get(key));
+        Object[] recipeElements12 = ListTraversal.elements(recipeList12);
+        for (int recipeIndex12 = 0, recipeCount12 = recipeList12.size(); recipeIndex12 < recipeCount12; recipeIndex12++) {
+            Recipe recipe = ListTraversal.get(recipeList12, recipeElements12, recipeIndex12);
             for (int i = 0; i < recipe.keys.length; i++) {
                 if (recipe.in[i] > 0) result.add(recipe.keys[i]);
             }
@@ -928,8 +1018,11 @@ final class CraftingPlanCompactor {
             final IntArrayList candidates = candidates(slot);
             // The largest leftovers first: taking whole crafts from small ones leaves remainders no craft can use
             candidates.sort((a, b) -> Long.compare(this.balance[b], this.balance[a]));
-            for (int i = 0; i < candidates.size() && rest > 0; i++) {
-                final int variant = candidates.getInt(i);
+            var candidatesList2 = candidates;
+            int[] candidatesElements2 = candidatesList2.elements();
+            int candidatesSize2 = candidatesList2.size();
+            for (int i = 0; i < candidatesSize2 && rest > 0; i++) {
+                final int variant = candidatesElements2[i];
                 final int remaining = remaining(slot, variant);
                 final long available = this.balance[variant];
                 final long taken = remaining == variant ? available >= slot.amount ? rest : 0
@@ -1007,8 +1100,11 @@ final class CraftingPlanCompactor {
             for (Object group : slot.groupKeys) {
                 final IntArrayList members = this.groups.get(group);
                 if (members == null) continue;
-                for (int i = 0; i < members.size(); i++) {
-                    final int variant = members.getInt(i);
+                var membersList = members;
+                int[] membersElements = membersList.elements();
+                int membersSize = membersList.size();
+                for (int i = 0; i < membersSize; i++) {
+                    final int variant = membersElements[i];
                     if (!result.contains(variant) && valid(slot, variant)) result.add(variant);
                 }
             }
@@ -1021,7 +1117,7 @@ final class CraftingPlanCompactor {
             return slot.valid.get(variant);
         }
         final boolean valid = slot.isFixed(variant) && !slot.dynamic
-            || slot.dynamic && this.keys.get(variant) instanceof appeng.api.stacks.AEItemKey
+            || slot.dynamic && this.keys.get(variant) instanceof AEItemKey
             || CraftingRecipeCallbacks.call(this.level, () -> slot.input.isValid(this.keys.get(variant), this.level));
         slot.valid.put(variant, valid);
         return valid;
@@ -1049,13 +1145,21 @@ final class CraftingPlanCompactor {
         int borrows = 0;
         final long[] left = times.clone();
         var byPattern = new Object2ObjectOpenHashMap<IPatternDetails, Recipe>();
-        for (var recipe : this.recipes) byPattern.put(recipe.pattern, recipe);
+        var recipeList13 = ListTraversal.randomAccess(this.recipes);
+        Object[] recipeElements13 = ListTraversal.elements(recipeList13);
+        for (int recipeIndex13 = 0, recipeCount13 = recipeList13.size(); recipeIndex13 < recipeCount13; recipeIndex13++) {
+            var recipe = ListTraversal.get(recipeList13, recipeElements13, recipeIndex13);
+            byPattern.put(recipe.pattern, recipe);
+        }
         var seeds = new CraftingSeedReservations(byPattern.keySet(), pattern -> left[byPattern.get(pattern).index]);
         var reserved = new long[inventory.length];
         var masked = new IntArrayList();
-        final List<Int2LongLinkedOpenHashMap[]> allocations = new ArrayList<>(this.recipes.size());
+        final List<Int2LongLinkedOpenHashMap[]> allocations = new ObjectArrayList<>(this.recipes.size());
         long remaining = 0;
-        for (Recipe recipe : this.recipes) {
+        var recipeList14 = ListTraversal.randomAccess(this.recipes);
+        Object[] recipeElements14 = ListTraversal.elements(recipeList14);
+        for (int recipeIndex14 = 0, recipeCount14 = recipeList14.size(); recipeIndex14 < recipeCount14; recipeIndex14++) {
+            Recipe recipe = ListTraversal.get(recipeList14, recipeElements14, recipeIndex14);
             remaining = Math.addExact(remaining, left[recipe.index]);
             final Int2LongLinkedOpenHashMap[] copies = new Int2LongLinkedOpenHashMap[recipe.slots.length];
             for (int s = 0; s < copies.length; s++) {
@@ -1068,7 +1172,10 @@ final class CraftingPlanCompactor {
         while (remaining > 0) {
             if (++rounds > MAX_REPLAY_ROUNDS) return null;
             boolean progress = false;
-            for (Recipe recipe : this.recipes) {
+            var recipeList15 = ListTraversal.randomAccess(this.recipes);
+            Object[] recipeElements15 = ListTraversal.elements(recipeList15);
+            for (int recipeIndex15 = 0, recipeCount15 = recipeList15.size(); recipeIndex15 < recipeCount15; recipeIndex15++) {
+                Recipe recipe = ListTraversal.get(recipeList15, recipeElements15, recipeIndex15);
                 final Int2LongLinkedOpenHashMap[] allocation = allocations.get(recipe.index);
                 while (left[recipe.index] > 0) {
                     // Hide only this recipe's protected inputs, using reusable scratch space rather than copying
@@ -1079,7 +1186,10 @@ final class CraftingPlanCompactor {
                     }
                     final long crafts = recipe.slots.length == 0 ? recipe.runnable(inventory, left[recipe.index])
                         : prepareBatch(recipe, allocation, inventory, left[recipe.index], batch);
-                    for (int key : masked) {
+                    var keyList = ListTraversal.randomAccess(masked);
+                    Object[] keyElements = ListTraversal.elements(keyList);
+                    for (int keyIndex2 = 0, keyCount = keyList.size(); keyIndex2 < keyCount; keyIndex2++) {
+                        int key = ListTraversal.get(keyList, keyElements, keyIndex2);
                         inventory[key] += reserved[key];
                         reserved[key] = 0;
                     }
@@ -1124,7 +1234,10 @@ final class CraftingPlanCompactor {
 
     private boolean borrowFor(List<Int2LongLinkedOpenHashMap[]> allocations, long[] left, long[] inventory,
                               long[] borrowed) {
-        for (Recipe recipe : this.recipes) {
+        var recipeList16 = ListTraversal.randomAccess(this.recipes);
+        Object[] recipeElements16 = ListTraversal.elements(recipeList16);
+        for (int recipeIndex16 = 0, recipeCount16 = recipeList16.size(); recipeIndex16 < recipeCount16; recipeIndex16++) {
+            Recipe recipe = ListTraversal.get(recipeList16, recipeElements16, recipeIndex16);
             if (left[recipe.index] <= 0) continue;
             boolean any = false;
             for (int i = 0; i < recipe.keys.length; i++) {
@@ -1137,7 +1250,8 @@ final class CraftingPlanCompactor {
             final Int2LongLinkedOpenHashMap[] allocation = allocations.get(recipe.index);
             for (int s = 0; s < recipe.slots.length; s++) {
                 final Slot slot = recipe.slots[s];
-                for (Int2LongMap.Entry entry : allocation[s].int2LongEntrySet()) {
+                for (var entryIterator4 = Int2LongMaps.fastIterator(allocation[s]); entryIterator4.hasNext(); ) {
+                    Int2LongMap.Entry entry = entryIterator4.next();
                     if (entry.getLongValue() <= 0) continue;
                     final long lacking = slot.amount - inventory[entry.getIntKey()];
                     if (lacking > 0) {
@@ -1164,7 +1278,8 @@ final class CraftingPlanCompactor {
         for (int s = 0; s < recipe.slots.length; s++) {
             final Slot slot = recipe.slots[s];
             int chosen = -1;
-            for (Int2LongMap.Entry entry : allocation[s].int2LongEntrySet()) {
+            for (var entryIterator5 = Int2LongMaps.fastIterator(allocation[s]); entryIterator5.hasNext(); ) {
+                Int2LongMap.Entry entry = entryIterator5.next();
                 if (entry.getLongValue() > 0 && inventory[entry.getIntKey()] >= slot.amount) {
                     chosen = entry.getIntKey();
                     crafts = Math.min(crafts, entry.getLongValue());
@@ -1191,7 +1306,10 @@ final class CraftingPlanCompactor {
 
     private CraftingPlan rebuild(CraftingPlan plan, long[] times, long[] taken) {
         final Object2LongLinkedOpenHashMap<IPatternDetails> patternTimes = new Object2LongLinkedOpenHashMap<>();
-        for (Recipe recipe : this.recipes) {
+        var recipeList17 = ListTraversal.randomAccess(this.recipes);
+        Object[] recipeElements17 = ListTraversal.elements(recipeList17);
+        for (int recipeIndex17 = 0, recipeCount17 = recipeList17.size(); recipeIndex17 < recipeCount17; recipeIndex17++) {
+            Recipe recipe = ListTraversal.get(recipeList17, recipeElements17, recipeIndex17);
             if (times[recipe.index] > 0) {
                 patternTimes.put(recipe.pattern, times[recipe.index]);
             }
@@ -1199,10 +1317,12 @@ final class CraftingPlanCompactor {
         // Take from the network first, then from emitters, and only the rest is missing
         final long[] left = taken.clone();
         final KeyCounter used = new KeyCounter();
+        var keysList4 = ListTraversal.randomAccess(this.keys);
+        Object[] keysElements4 = ListTraversal.elements(keysList4);
         for (int key = 0; key < left.length; key++) {
             final long amount = Math.min(left[key], key < this.stock.length ? this.stock[key] : 0);
             if (amount > 0) {
-                KeyAmounts.addTo(used, this.keys.get(key), amount);
+                KeyAmounts.addTo(used, ListTraversal.get(keysList4, keysElements4, key), amount);
                 left[key] -= amount;
             }
         }
@@ -1219,9 +1339,11 @@ final class CraftingPlanCompactor {
                 KeyAmounts.addTo(missing, entryKey, entryAmount);
             }
         });
+        var keysList5 = ListTraversal.randomAccess(this.keys);
+        Object[] keysElements5 = ListTraversal.elements(keysList5);
         for (int key = 0; key < left.length; key++) {
             if (left[key] > 0) {
-                KeyAmounts.addTo(missing, this.keys.get(key), left[key]);
+                KeyAmounts.addTo(missing, ListTraversal.get(keysList5, keysElements5, key), left[key]);
             }
         }
         return plan.withContents(used, emitted, missing, patternTimes, this.calculation);
@@ -1338,10 +1460,10 @@ final class CraftingPlanCompactor {
         @Nullable
         static Recipe of(IPatternDetails pattern, long limit, CraftingPlanCompactor compactor) {
             final boolean substitutes = PseudoPatternDetails.unwrap(pattern) instanceof IMolecularAssemblerSupportedPattern assembler
-                && (!(assembler instanceof appeng.crafting.pattern.AECraftingPattern nativePattern) || nativePattern.canSubstitute());
+                && (!(assembler instanceof AECraftingPattern nativePattern) || nativePattern.canSubstitute());
             final AEKey2LongMap inputs = new AEKey2LongMap.CheckedOpenHashMap();
             final AEKey2LongMap outputs = new AEKey2LongMap.CheckedOpenHashMap();
-            final List<Slot> slots = new ArrayList<>();
+            final List<Slot> slots = new ObjectArrayList<>();
             for (IPatternDetails.IInput input : pattern.getInputs()) {
                 final GenericStack[] possible = input.getPossibleInputs();
                 if (possible.length == 0 || input.getMultiplier() <= 0) {
@@ -1372,7 +1494,10 @@ final class CraftingPlanCompactor {
                 }
                 slots.add(new Slot(input, amount, fixed, substitutes, groupKeys));
             }
-            for (GenericStack output : pattern.getOutputs()) {
+            var outputList2 = ListTraversal.randomAccess(pattern.getOutputs());
+            Object[] outputElements2 = ListTraversal.elements(outputList2);
+            for (int outputIndex2 = 0, outputCount2 = outputList2.size(); outputIndex2 < outputCount2; outputIndex2++) {
+                GenericStack output = ListTraversal.get(outputList2, outputElements2, outputIndex2);
                 if (output.amount() <= 0) {
                     return null;
                 }
@@ -1380,10 +1505,10 @@ final class CraftingPlanCompactor {
             }
             if (pattern instanceof IMolecularAssemblerSupportedPattern assembler) {
                 var returned = compactor.calculation.assemblerSimulation(assembler).defaultRemainders();
-                if (returned != null) returned.forEach(entry -> outputs.addTo(entry.getKey(), entry.getLongValue()));
+                if (returned != null) KeyCounterOps.forEach(returned, outputs::addTo);
             }
 
-            final List<AEKey> order = new ArrayList<>(inputs.keySet());
+            final List<AEKey> order = new ObjectArrayList<>(inputs.keySet());
             for (AEKey key : outputs.keySet()) {
                 if (!inputs.containsKey(key)) {
                     order.add(key);
@@ -1392,8 +1517,10 @@ final class CraftingPlanCompactor {
             final int[] keys = new int[order.size()];
             final long[] in = new long[order.size()];
             final long[] out = new long[order.size()];
+            var orderList = ListTraversal.randomAccess(order);
+            Object[] orderElements = ListTraversal.elements(orderList);
             for (int i = 0; i < keys.length; i++) {
-                final AEKey key = order.get(i);
+                final AEKey key = ListTraversal.get(orderList, orderElements, i);
                 keys[i] = compactor.indexOf(key);
                 in[i] = inputs.getLong(key);
                 out[i] = outputs.getLong(key);

@@ -26,10 +26,11 @@ import appeng.api.networking.crafting.ICraftingPlan;
 import appeng.api.networking.crafting.ICraftingProvider;
 import appeng.api.networking.crafting.ICraftingService;
 import appeng.api.networking.crafting.ICraftingSimulationRequester;
-import appeng.api.storage.AEKeyFilter;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
 import appeng.api.stacks.KeyCounter;
+import appeng.api.storage.AEKeyFilter;
+import appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern;
 import appeng.core.AELog;
 import appeng.crafting.execution.InputTemplate;
 import com.ae2cpi.Config;
@@ -46,20 +47,27 @@ import com.ae2cpi.crafting.graph.LocalDisplayFragment;
 import com.ae2cpi.crafting.graph.LocalPatternPlan;
 import com.ae2cpi.crafting.graph.SccPlan;
 import com.ae2cpi.crafting.inv.ChildCraftingSimulationState;
+import com.ae2cpi.crafting.inv.CraftingSimulationDiff;
 import com.ae2cpi.crafting.inv.CraftingSimulationState;
 import com.ae2cpi.crafting.inv.NetworkCraftingSimulationState;
+import com.ae2cpi.util.ListTraversal;
 import com.google.common.base.Stopwatch;
 import com.google.common.cache.Cache;
-import com.ae2cpi.crafting.inv.CraftingSimulationDiff;
 import com.google.common.math.LongMath;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
-import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2DoubleOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Object2ObjectMaps;
+import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.objects.ObjectArrayFIFOQueue;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectLinkedOpenHashSet;
 import it.unimi.dsi.fastutil.objects.ObjectList;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
+import it.unimi.dsi.fastutil.objects.Reference2IntMap;
+import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Reference2LongMap;
+import it.unimi.dsi.fastutil.objects.Reference2LongMaps;
 import it.unimi.dsi.fastutil.objects.Reference2LongOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import net.minecraft.world.level.Level;
@@ -73,9 +81,11 @@ import java.util.Objects;
 import java.util.RandomAccess;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 public class ImprovedCraftingCalculation {
+    private static final int PARTIAL_ALTERNATIVE_MAX_NODES = 625;
     private static final int MAX_LOCAL_REPLANS = 1_000_000;
     final @Nullable ICraftingSimulationRequester simRequester;
     private final @Nullable IGrid grid;
@@ -100,6 +110,12 @@ public class ImprovedCraftingCalculation {
     private final IntArrayList processHashPowers = new IntArrayList();
     private final List<TimingFrame> timingStack = new ObjectArrayList<>();
     private final Map<AEKey, ObjectList<IPatternDetails>> patternCache = new Object2ObjectOpenHashMap<>();
+    private final Reference2IntMap<IPatternDetails> graphPatternOrder = new Reference2IntOpenHashMap<>();
+    private final Object2LongOpenHashMap<AEKey> boundaryCapacities = new Object2LongOpenHashMap<>();
+    private final Map<IMolecularAssemblerSupportedPattern, CraftingAssemblerSimulation>
+        assemblerSimulations = new Reference2ObjectOpenHashMap<>();
+    private CraftingGraph orderedGraph;
+    private Reference2LongMap<IPatternDetails> minimumPatternCrafts = Reference2LongMaps.emptyMap();
     private final Map<IPatternDetails, KeyLongMap> expandedPatternNetOutputCache = new Reference2ObjectOpenHashMap<>();
     private final Map<IPatternDetails, CraftingMetadataReplayContext.CompatibilityFlags> compatibilityFlags =
         new Reference2ObjectOpenHashMap<>();
@@ -197,7 +213,10 @@ public class ImprovedCraftingCalculation {
         this.temporaryProviders = List.copyOf(CraftingCompatibilityRegistry.additionalProviders(simRequester));
         var additionalPatterns = new ObjectLinkedOpenHashSet<>(
             CraftingCompatibilityRegistry.additionalPatterns(simRequester));
-        for (var provider : this.temporaryProviders) {
+        var providerList = ListTraversal.randomAccess(this.temporaryProviders);
+        Object[] providerElements = ListTraversal.elements(providerList);
+        for (int providerIndex = 0, providerCount = providerList.size(); providerIndex < providerCount; providerIndex++) {
+            var provider = ListTraversal.get(providerList, providerElements, providerIndex);
             additionalPatterns.addAll(provider.getAvailablePatterns());
         }
         this.additionalPatterns = List.copyOf(additionalPatterns);
@@ -285,13 +304,19 @@ public class ImprovedCraftingCalculation {
     private static Map<AEKey, List<IPatternDetails>> indexAdditionalPatterns(List<IPatternDetails> additionalPatterns) {
         var patternsByOutput = new Object2ObjectOpenHashMap<AEKey, List<IPatternDetails>>();
         if (additionalPatterns instanceof RandomAccess) {
-            for (int i = 0, size = additionalPatterns.size(); i < size; i++) {
-                var pattern = additionalPatterns.get(i);
+            var additionalPatternsList = ListTraversal.randomAccess(additionalPatterns);
+            Object[] additionalPatternsElements = ListTraversal.elements(additionalPatternsList);
+            int additionalPatternsSize = additionalPatternsList.size();
+            for (int i = 0, size = additionalPatternsSize; i < size; i++) {
+                var pattern = ListTraversal.get(additionalPatternsList, additionalPatternsElements, i);
                 var output = pattern.getPrimaryOutput();
                 patternsByOutput.computeIfAbsent(output.what(), ignored -> new ObjectArrayList<>()).add(pattern);
             }
         } else {
-            for (var pattern : additionalPatterns) {
+            var patternList = ListTraversal.randomAccess(additionalPatterns);
+            Object[] patternElements = ListTraversal.elements(patternList);
+            for (int patternIndex = 0, patternCount = patternList.size(); patternIndex < patternCount; patternIndex++) {
+                var pattern = ListTraversal.get(patternList, patternElements, patternIndex);
                 var output = pattern.getPrimaryOutput();
                 patternsByOutput.computeIfAbsent(output.what(), ignored -> new ObjectArrayList<>()).add(pattern);
             }
@@ -309,14 +334,20 @@ public class ImprovedCraftingCalculation {
         long total = 0;
         var outputs = pattern.getOutputs();
         if (outputs instanceof RandomAccess) {
-            for (int i = 0, size = outputs.size(); i < size; i++) {
-                var output = outputs.get(i);
+            var outputsList = ListTraversal.randomAccess(outputs);
+            Object[] outputsElements = ListTraversal.elements(outputsList);
+            int outputsSize = outputsList.size();
+            for (int i = 0, size = outputsSize; i < size; i++) {
+                var output = ListTraversal.get(outputsList, outputsElements, i);
                 if (what.matches(output)) {
                     total = KeyAmounts.add(what, total, output.amount());
                 }
             }
         } else {
-            for (var output : outputs) {
+            var outputList = ListTraversal.randomAccess(outputs);
+            Object[] outputElements = ListTraversal.elements(outputList);
+            for (int outputIndex = 0, outputCount = outputList.size(); outputIndex < outputCount; outputIndex++) {
+                var output = ListTraversal.get(outputList, outputElements, outputIndex);
                 if (what.matches(output)) {
                     total = KeyAmounts.add(what, total, output.amount());
                 }
@@ -352,12 +383,18 @@ public class ImprovedCraftingCalculation {
                                              IPatternDetails pattern, long times) {
         var outputs = pattern.getOutputs();
         if (outputs instanceof RandomAccess) {
-            for (int i = 0, size = outputs.size(); i < size; i++) {
-                var output = outputs.get(i);
+            var outputsList2 = ListTraversal.randomAccess(outputs);
+            Object[] outputsElements2 = ListTraversal.elements(outputsList2);
+            int outputsSize2 = outputsList2.size();
+            for (int i = 0, size = outputsSize2; i < size; i++) {
+                var output = ListTraversal.get(outputsList2, outputsElements2, i);
                 KeyAmounts.addTo(netByKey, output.what(), KeyAmounts.multiply(output.what(), output.amount(), times));
             }
         } else {
-            for (var output : outputs) {
+            var outputList2 = ListTraversal.randomAccess(outputs);
+            Object[] outputElements2 = ListTraversal.elements(outputList2);
+            for (int outputIndex2 = 0, outputCount2 = outputList2.size(); outputIndex2 < outputCount2; outputIndex2++) {
+                var output = ListTraversal.get(outputList2, outputElements2, outputIndex2);
                 KeyAmounts.addTo(netByKey, output.what(), KeyAmounts.multiply(output.what(), output.amount(), times));
             }
         }
@@ -388,13 +425,17 @@ public class ImprovedCraftingCalculation {
 
     private static Set<AEKey> keysOf(KeyCounter counter) {
         var result = new ObjectOpenHashSet<AEKey>();
-        for (var entry : counter) result.add(entry.getKey());
+        for (var entryIterator = KeyCounterOps.fastIterator(counter); entryIterator.hasNext(); ) {
+            var entry = entryIterator.next();
+            result.add(entry.getKey());
+        }
         return result;
     }
 
     private static KeyCounter positiveCounterDelta(KeyCounter before, KeyCounter after) {
         var result = new KeyCounter();
-        for (var entry : after) {
+        for (var entryIterator2 = KeyCounterOps.fastIterator(after); entryIterator2.hasNext(); ) {
+            var entry = entryIterator2.next();
             long delta = entry.getLongValue() - before.get(entry.getKey());
             if (delta > 0) {
                 result.add(entry.getKey(), delta);
@@ -405,7 +446,8 @@ public class ImprovedCraftingCalculation {
 
     private static KeyCounter increasedCounterTargets(KeyCounter before, KeyCounter after) {
         var result = new KeyCounter();
-        for (var entry : after) {
+        for (var entryIterator3 = KeyCounterOps.fastIterator(after); entryIterator3.hasNext(); ) {
+            var entry = entryIterator3.next();
             if (entry.getLongValue() > before.get(entry.getKey())) {
                 result.add(entry.getKey(), entry.getLongValue());
             }
@@ -414,7 +456,8 @@ public class ImprovedCraftingCalculation {
     }
 
     private static void mergeCounterMaximum(KeyCounter target, KeyCounter additions) {
-        for (var entry : additions) {
+        for (var entryIterator4 = KeyCounterOps.fastIterator(additions); entryIterator4.hasNext(); ) {
+            var entry = entryIterator4.next();
             long current = target.get(entry.getKey());
             if (entry.getLongValue() > current) {
                 target.add(entry.getKey(), entry.getLongValue() - current);
@@ -439,7 +482,8 @@ public class ImprovedCraftingCalculation {
     private static void extractLocalBoundaries(KeyCounter boundaries,
                                                ChildCraftingSimulationState transaction)
         throws CraftBranchFailure {
-        for (var boundary : boundaries) {
+        for (var boundaryIterator = KeyCounterOps.fastIterator(boundaries); boundaryIterator.hasNext(); ) {
+            var boundary = boundaryIterator.next();
             long extracted = transaction.extract(boundary.getKey(), boundary.getLongValue(), Actionable.MODULATE);
             if (extracted < boundary.getLongValue()) {
                 throw new CraftBranchFailure(boundary.getKey(), boundary.getLongValue() - extracted);
@@ -470,16 +514,24 @@ public class ImprovedCraftingCalculation {
         return result;
     }
 
-    private void preloadPatternCache(AEKey what) {
-        var patterns = getCraftingFor(what);
-        for (int i = 0, size = patterns.size(); i < size; i++) {
-            var pattern = patterns.get(i);
-            var inputs = pattern.getInputs();
-            for (var input : inputs) {
-                var possibleInputs = input.getPossibleInputs();
-                for (var possible : possibleInputs) {
-                    getCraftingFor(possible.what());
-                }
+    static void validateAmounts(ICraftingPlan plan) {
+        var required = new KeyCounter();
+        var counterList = ListTraversal.randomAccess(List.of(plan.usedItems(), plan.missingItems(), plan.emittedItems()));
+        Object[] counterElements = ListTraversal.elements(counterList);
+        for (int counterIndex = 0, counterCount = counterList.size(); counterIndex < counterCount; counterIndex++) {
+            var counter = ListTraversal.get(counterList, counterElements, counterIndex);
+            for (var entryIterator7 = KeyCounterOps.fastIterator(counter); entryIterator7.hasNext(); ) {
+                var entry = entryIterator7.next();
+                KeyAmounts.addTo(required, entry.getKey(), entry.getLongValue());
+            }
+        }
+        var crafted = new KeyCounter();
+        for (var entry : KeyCounterOps.longEntries(plan.patternTimes())) {
+            var outputList7 = ListTraversal.randomAccess(entry.getKey().getOutputs());
+            Object[] outputElements7 = ListTraversal.elements(outputList7);
+            for (int outputIndex7 = 0, outputCount7 = outputList7.size(); outputIndex7 < outputCount7; outputIndex7++) {
+                var output = ListTraversal.get(outputList7, outputElements7, outputIndex7);
+                KeyAmounts.addTo(crafted, output.what(), KeyAmounts.multiply(output.what(), output.amount(), entry.getValue()));
             }
         }
     }
@@ -517,28 +569,8 @@ public class ImprovedCraftingCalculation {
         KeyAmounts.addTo(missing, what, amount);
     }
 
-    public ObjectList<IPatternDetails> getCraftingFor(AEKey what) {
-        return this.patternCache.computeIfAbsent(what, key -> {
-            var networkPatterns = this.planningSnapshot == null
-                ? this.craftingService.getCraftingFor(key)
-                : this.planningSnapshot.getCraftingFor(key);
-            var patterns = new ObjectArrayList<IPatternDetails>();
-            if (networkPatterns instanceof List<?> networkPatternList && networkPatternList instanceof RandomAccess) {
-                for (int i = 0, size = networkPatternList.size(); i < size; i++) {
-                    var pattern = (IPatternDetails) networkPatternList.get(i);
-                    patterns.add(pattern);
-                }
-            } else {
-                patterns.addAll(networkPatterns);
-            }
-            var additionalPatterns = this.getAdditionalPatternsByOutput().get(key);
-            if (additionalPatterns != null) {
-                patterns.addAll(additionalPatterns);
-            }
-            var preferred = patternChoices.get(key);
-            if (preferred != null && patterns.remove(preferred)) patterns.addFirst(preferred);
-            return patterns;
-        });
+    public long minimumCrafts(@Nullable IPatternDetails pattern) {
+        return pattern == null ? 0 : minimumPatternCrafts.getLong(pattern);
     }
 
     public boolean isPseudo(IPatternDetails pattern) {
@@ -572,6 +604,28 @@ public class ImprovedCraftingCalculation {
             : this.planningSnapshot.getFuzzyCraftable(what, filter);
     }
 
+    int graphPatternOrder(IPatternDetails pattern) {
+        if (orderedGraph != graph) {
+            orderedGraph = graph;
+            graphPatternOrder.clear();
+            if (graph != null) {
+                var nodeList = ListTraversal.randomAccess(graph.getAllNodes());
+                Object[] nodeElements = ListTraversal.elements(nodeList);
+                for (int nodeIndex2 = 0, nodeCount = nodeList.size(); nodeIndex2 < nodeCount; nodeIndex2++) {
+                    var node = ListTraversal.get(nodeList, nodeElements, nodeIndex2);
+                    var candidateList = ListTraversal.randomAccess(node.getPatternCandidates());
+                    Object[] candidateElements = ListTraversal.elements(candidateList);
+                    for (int candidateIndex = 0, candidateCount = candidateList.size(); candidateIndex < candidateCount; candidateIndex++) {
+                        var candidate = ListTraversal.get(candidateList, candidateElements, candidateIndex);
+                        if (!graphPatternOrder.containsKey(candidate))
+                            graphPatternOrder.put(candidate, graphPatternOrder.size());
+                    }
+                }
+            }
+        }
+        return graphPatternOrder.getOrDefault(pattern, Integer.MAX_VALUE);
+    }
+
     CraftingTreeProcess.MachineInfo getMachineInfo(ICraftingService craftingService, IPatternDetails pattern) {
         var grid = this.grid;
         updateMachineLocationCacheGrid(grid);
@@ -584,10 +638,21 @@ public class ImprovedCraftingCalculation {
         return machineInfo;
     }
 
-    java.util.function.Function<IPatternDetails, CraftingTreeProcess.MachineInfo> frozenMachineInfo() {
-        var snapshot = planningSnapshot;
-        return snapshot == null ? ignored -> new CraftingTreeProcess.MachineInfo(List.of(), Map.of())
-            : snapshot::getMachineInfo;
+    private void preloadPatternCache(AEKey what) {
+        var patterns = getCraftingFor(what);
+        var patternsList = ListTraversal.randomAccess(patterns);
+        Object[] patternsElements = ListTraversal.elements(patternsList);
+        int patternsSize = patternsList.size();
+        for (int i = 0, size = patternsSize; i < size; i++) {
+            var pattern = ListTraversal.get(patternsList, patternsElements, i);
+            var inputs = pattern.getInputs();
+            for (var input : inputs) {
+                var possibleInputs = input.getPossibleInputs();
+                for (var possible : possibleInputs) {
+                    getCraftingFor(possible.what());
+                }
+            }
+        }
     }
 
     public CraftingTreeProcess.MachineInfo getMachineInfo(IPatternDetails pattern) {
@@ -595,6 +660,51 @@ public class ImprovedCraftingCalculation {
             return this.planningSnapshot.getMachineInfo(pattern);
         }
         return getMachineInfo(this.craftingService, pattern);
+    }
+
+    public ObjectList<IPatternDetails> getCraftingFor(AEKey what) {
+        return this.patternCache.computeIfAbsent(what, key -> {
+            var networkPatterns = this.planningSnapshot == null
+                ? this.craftingService.getCraftingFor(key)
+                : this.planningSnapshot.getCraftingFor(key);
+            var patterns = new ObjectArrayList<IPatternDetails>();
+            if (networkPatterns instanceof List<?> networkPatternList && networkPatternList instanceof RandomAccess) {
+                var networkPatternListList = ListTraversal.randomAccess(networkPatternList);
+                Object[] networkPatternListElements = ListTraversal.elements(networkPatternListList);
+                int networkPatternListSize = networkPatternListList.size();
+                for (int i = 0, size = networkPatternListSize; i < size; i++) {
+                    var pattern = (IPatternDetails) ListTraversal.get(networkPatternListList, networkPatternListElements, i);
+                    patterns.add(pattern);
+                }
+            } else {
+                patterns.addAll(networkPatterns);
+            }
+            var additionalPatterns = this.getAdditionalPatternsByOutput().get(key);
+            if (additionalPatterns != null) {
+                patterns.addAll(additionalPatterns);
+            }
+            var preferred = patternChoices.get(key);
+            if (preferred != null && patterns.remove(preferred)) patterns.addFirst(preferred);
+            return patterns;
+        });
+    }
+
+    public @Nullable AEKey findFuzzyInputProducer(IPatternDetails.IInput input) {
+        var options = input.getPossibleInputs();
+        if (options.length == 0 || canEmitFor(options[0].what())
+            || !getCraftingFor(options[0].what()).isEmpty()) return null;
+        for (var option : options) {
+            if (option.amount() != options[0].amount()) continue;
+            var fuzzy = getFuzzyCraftable(option.what(), key -> input.isValid(key, this.level));
+            if (fuzzy != null) return fuzzy;
+        }
+        return null;
+    }
+
+    Function<IPatternDetails, CraftingTreeProcess.MachineInfo> frozenMachineInfo() {
+        var snapshot = planningSnapshot;
+        return snapshot == null ? ignored -> new CraftingTreeProcess.MachineInfo(List.of(), Map.of())
+            : snapshot::getMachineInfo;
     }
 
     public LocalPatternPlan previewLocalPattern(AEKey what, IPatternDetails pattern, long craftTimes,
@@ -606,6 +716,7 @@ public class ImprovedCraftingCalculation {
         try (var context = enterLocalUnit(scope)) {
             localProcess.request(localInventory, craftTimes);
             var boundaryDemands = context.boundaryDemands();
+            var diff = localInventory.freezeDiff().separateBoundaryInputs(scope, boundaryDemands);
             var displayFragment = captureDisplay
                 ? LocalDisplayFragment.capture(localRoot, craftTimes, keysOf(boundaryDemands),
                     new LocalDisplayFragment.CaptureContext(context.missingDelta()))
@@ -613,7 +724,7 @@ public class ImprovedCraftingCalculation {
             var calculationDelta = context.calculationDelta();
             context.rollback();
             this.attemptMetrics.recordLocalPatternPlan();
-            return new LocalPatternPlan(pattern, craftTimes, boundaryDemands, localInventory.freezeDiff(),
+            return new LocalPatternPlan(pattern, craftTimes, boundaryDemands, diff,
                 calculationDelta, displayFragment);
         }
     }
@@ -621,18 +732,29 @@ public class ImprovedCraftingCalculation {
     public LocalPatternPlan previewLocalUnit(AEKey what, List<IPatternDetails> candidates, long requestedAmount,
                                              Set<AEKey> scope, CraftingSimulationState parent)
         throws InterruptedException, CraftBranchFailure {
-        CraftBranchFailure lastFailure = null;
-        for (int i = 0, size = candidates.size(); i < size; i++) {
-            var pattern = candidates.get(i);
-            long outputPerCraft = getPatternOutputCount(pattern, what);
-            try {
-                return previewLocalPattern(what, pattern, divideCeil(requestedAmount, outputPerCraft), scope, parent);
-            } catch (CraftBranchFailure failure) {
-                lastFailure = failure;
+        var fixed = previewFixedAlternatives(what, candidates, requestedAmount, parent);
+        if (fixed != null) return fixed;
+        var localInventory = new ChildCraftingSimulationState(parent);
+        var root = new CraftingTreeNode(this, what, 1, null, -1);
+        try (var context = enterLocalUnit(scope)) {
+            root.request(localInventory, requestedAmount, null);
+            localInventory.insert(what, requestedAmount, Actionable.MODULATE);
+            var boundaries = context.boundaryDemands();
+            var diff = localInventory.freezeDiff().separateBoundaryInputs(scope, boundaries);
+            var display = captureDisplay ? LocalDisplayFragment.capture(root, requestedAmount, keysOf(boundaries),
+                new LocalDisplayFragment.CaptureContext(context.missingDelta())) : null;
+            long times = 0;
+            var candidateList2 = ListTraversal.randomAccess(candidates);
+            Object[] candidateElements2 = ListTraversal.elements(candidateList2);
+            for (int candidateIndex2 = 0, candidateCount2 = candidateList2.size(); candidateIndex2 < candidateCount2; candidateIndex2++) {
+                var candidate = ListTraversal.get(candidateList2, candidateElements2, candidateIndex2);
+                times = Math.addExact(times, localInventory.getCrafts().getLong(candidate));
             }
+            var delta = context.calculationDelta();
+            context.rollback();
+            this.attemptMetrics.recordLocalPatternPlan();
+            return new LocalPatternPlan(candidates.getFirst(), times, boundaries, diff, delta, display);
         }
-        if (lastFailure != null) throw lastFailure;
-        throw new CraftBranchFailure(what, requestedAmount);
     }
 
     public LocalComponentPlan previewLocalComponent(List<CraftingGraphNode> nodes,
@@ -641,70 +763,98 @@ public class ImprovedCraftingCalculation {
         return previewLocalComponent(nodes, null, 0, parent);
     }
 
-    private LocalComponentPlan previewLocalComponent(List<CraftingGraphNode> nodes,
-                                                     @Nullable CraftingGraphNode requestedNode,
-                                                     long requestedAmount,
-                                                     CraftingSimulationState parent)
-        throws InterruptedException, CraftBranchFailure {
-        var scope = new ObjectOpenHashSet<AEKey>();
-        for (var node : nodes) scope.add(node.getWhat());
-
-        var localInventory = new ChildCraftingSimulationState(parent);
-        var roots = new Reference2ObjectOpenHashMap<CraftingGraphNode, CraftingTreeNode>();
-        try (var context = enterLocalUnit(scope)) {
-            for (int nodeIndex = 0; nodeIndex < nodes.size(); nodeIndex++) {
-                var node = nodes.get(nodeIndex);
-                long nodeDemand = requestedNode == null ? node.getDemandAmount()
-                    : node == requestedNode ? requestedAmount : 0;
-                if (nodeDemand <= 0 || node.getPattern() == null) continue;
-                var root = new CraftingTreeNode(this, node.getWhat(), 1, null, -1);
-                roots.put(node, root);
-                root.request(localInventory, nodeDemand, null);
+    private @Nullable LocalPatternPlan previewFixedAlternatives(AEKey what, List<IPatternDetails> candidates,
+                                                                long requested, CraftingSimulationState parent)
+        throws InterruptedException {
+        if (candidates.size() <= 1) return null;
+        var node = graph == null ? null : graph.getNodeFor(what);
+        if (node != null && graph.getTopology().isCyclic(node)) return null;
+        var extraOutputs = new ObjectOpenHashSet<AEKey>();
+        var patternList2 = ListTraversal.randomAccess(candidates);
+        Object[] patternElements2 = ListTraversal.elements(patternList2);
+        for (int patternIndex2 = 0, patternCount2 = patternList2.size(); patternIndex2 < patternCount2; patternIndex2++) {
+            var pattern = ListTraversal.get(patternList2, patternElements2, patternIndex2);
+            if (isPseudo(pattern) || pattern instanceof IMolecularAssemblerSupportedPattern) return null;
+            var outputList3 = ListTraversal.randomAccess(pattern.getOutputs());
+            Object[] outputElements3 = ListTraversal.elements(outputList3);
+            for (int outputIndex3 = 0, outputCount3 = outputList3.size(); outputIndex3 < outputCount3; outputIndex3++) {
+                var output = ListTraversal.get(outputList3, outputElements3, outputIndex3);
+                if (!output.what().equals(what)) extraOutputs.add(output.what());
             }
-            var boundaryDemands = context.boundaryDemands();
-            var fragmentBoundaries = keysOf(boundaryDemands);
-            var entries = new ObjectArrayList<LocalComponentPlan.Entry>();
-            var remainingCrafts = new Reference2LongOpenHashMap<IPatternDetails>();
-            remainingCrafts.putAll(localInventory.getCrafts());
-            var displayContext = captureDisplay
-                ? new LocalDisplayFragment.CaptureContext(context.missingDelta())
-                : null;
-            for (int nodeIndex = 0; nodeIndex < nodes.size(); nodeIndex++) {
-                var node = nodes.get(nodeIndex);
-                IPatternDetails selected = null;
-                long times = 0;
-                for (var candidate : node.getPatternCandidates()) {
-                    long candidateTimes = remainingCrafts.getLong(candidate);
-                    if (candidateTimes > 0) {
-                        selected = candidate;
-                        times = candidateTimes;
-                        remainingCrafts.removeLong(candidate);
-                        break;
-                    }
-                }
-                var root = roots.get(node);
-                if (selected == null && root == null) continue;
-                long nodeDemand = requestedNode == null ? node.getDemandAmount()
-                    : node == requestedNode ? requestedAmount : 0;
-                var display = !captureDisplay
-                    ? null
-                    : root == null
-                        ? new LocalDisplayFragment(node.getWhat(), nodeDemand, 0, List.of())
-                        : LocalDisplayFragment.capture(root, nodeDemand, fragmentBoundaries, displayContext);
-                entries.add(new LocalComponentPlan.Entry(nodeIndex, selected, times, display));
-            }
-            var calculationDelta = context.calculationDelta();
-            if (requestedNode == null && this.graph != null && !nodes.isEmpty()) {
-                int componentId = this.graph.getTopology().getComponentId(nodes.getFirst());
-                if (componentId >= 0) {
-                    this.graph.setSccPlan(componentId, SccPlan.localPlan(
-                        componentId, nodes, boundaryDemands, calculationDelta));
-                }
-            }
-            context.rollback();
-            this.attemptMetrics.recordLocalComponentPlan();
-            return new LocalComponentPlan(entries, boundaryDemands, localInventory.freezeDiff(), calculationDelta);
         }
+        var patternList3 = ListTraversal.randomAccess(candidates);
+        Object[] patternElements3 = ListTraversal.elements(patternList3);
+        for (int patternIndex3 = 0, patternCount3 = patternList3.size(); patternIndex3 < patternCount3; patternIndex3++) {
+            var pattern = ListTraversal.get(patternList3, patternElements3, patternIndex3);
+            for (var input : pattern.getInputs()) {
+                var options = input.getPossibleInputs();
+                if (options.length != 1 || options[0].amount() <= 0 || input.getMultiplier() <= 0
+                    || options[0].what().equals(what) || extraOutputs.contains(options[0].what())
+                    || input.getRemainingKey(options[0].what()) != null || findFuzzyInputProducer(input) != null)
+                    return null;
+            }
+        }
+        var inventory = new ChildCraftingSimulationState(parent);
+        var boundary = new KeyCounter();
+        var processes = new ObjectArrayList<LocalDisplayFragment.Process>();
+        long remaining = requested;
+        long totalCrafts = 0;
+        int candidatesSize = candidates.size();
+        for (int index = 0; index <= candidatesSize && remaining > 0; index++) {
+            handlePausing();
+            var pattern = candidates.get(index == candidates.size() ? 0 : index);
+            long made = getPatternOutputCount(pattern, what);
+            long crafts = divideCeil(remaining, made);
+            var inputs = new KeyCounter();
+            for (var input : pattern.getInputs()) {
+                var first = input.getPossibleInputs()[0];
+                KeyAmounts.addTo(inputs, first.what(), KeyAmounts.multiply(first.what(), first.amount(), input.getMultiplier()));
+            }
+            if (index == 0) {
+                for (var inputIterator = KeyCounterOps.fastIterator(inputs); inputIterator.hasNext(); ) {
+                    var input = inputIterator.next();
+                    KeyAmounts.multiply(input.getKey(), input.getLongValue(), crafts);
+                }
+                var outputList4 = ListTraversal.randomAccess(pattern.getOutputs());
+                Object[] outputElements4 = ListTraversal.elements(outputList4);
+                for (int outputIndex4 = 0, outputCount4 = outputList4.size(); outputIndex4 < outputCount4; outputIndex4++) {
+                    var output = ListTraversal.get(outputList4, outputElements4, outputIndex4);
+                    KeyAmounts.multiply(output.what(), output.amount(), crafts);
+                }
+            }
+            if (index < candidates.size())
+                for (var inputIterator2 = KeyCounterOps.fastIterator(inputs); inputIterator2.hasNext(); ) {
+                    var input = inputIterator2.next();
+                    long capacity = Math.max(parent.getAvailableAmount(input.getKey()),
+                        boundaryCapacity(input.getKey(), new ObjectOpenHashSet<>()));
+                    crafts = Math.min(crafts, Math.max(0, capacity - boundary.get(input.getKey())) / input.getLongValue());
+                }
+            if (crafts <= 0) continue;
+            for (var inputIterator3 = KeyCounterOps.fastIterator(inputs); inputIterator3.hasNext(); ) {
+                var input = inputIterator3.next();
+                long needed = KeyAmounts.multiply(input.getKey(), input.getLongValue(), crafts);
+                KeyAmounts.addTo(boundary, input.getKey(), needed);
+                inventory.addStackBytes(input.getKey(), needed, 1);
+            }
+            var outputList5 = ListTraversal.randomAccess(pattern.getOutputs());
+            Object[] outputElements5 = ListTraversal.elements(outputList5);
+            for (int outputIndex5 = 0, outputCount5 = outputList5.size(); outputIndex5 < outputCount5; outputIndex5++) {
+                var output = ListTraversal.get(outputList5, outputElements5, outputIndex5);
+                inventory.insert(output.what(),
+                    KeyAmounts.multiply(output.what(), output.amount(), crafts), Actionable.MODULATE);
+            }
+            inventory.addCrafting(pattern, crafts);
+            inventory.addBytes(crafts);
+            if (captureDisplay)
+                processes.add(new LocalDisplayFragment.Process(crafts, pattern, List.of(), Map.of(), List.of()));
+            totalCrafts = Math.addExact(totalCrafts, crafts);
+            remaining = Math.max(0, remaining - Math.min(remaining, KeyAmounts.multiply(what, crafts, made)));
+        }
+        inventory.addStackBytes(what, 1, requested);
+        attemptMetrics.recordLocalPatternPlan();
+        return new LocalPatternPlan(candidates.getFirst(), totalCrafts, boundary, inventory.freezeDiff(),
+            createCalculationDelta(createCalculationMarker()),
+            captureDisplay ? new LocalDisplayFragment(what, requested, 0, processes) : null);
     }
 
     @Nullable
@@ -743,35 +893,215 @@ public class ImprovedCraftingCalculation {
 
     private final CraftingEventSimulation craftingEvents = new CraftingEventSimulation();
 
-    private final Map<appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern, CraftingAssemblerSimulation>
-        assemblerSimulations = new java.util.IdentityHashMap<>();
+    private long boundaryCapacity(AEKey key, Set<AEKey> visiting) throws InterruptedException {
+        if (boundaryCapacities.containsKey(key)) return boundaryCapacities.getLong(key);
+        handlePausing();
+        long stocked = getNetworkAmount(key);
+        if (!visiting.add(key)) return stocked;
+        long capacity = stocked;
+        if (canEmitFor(key)) capacity = Long.MAX_VALUE;
+        else {
+            var patternList4 = ListTraversal.randomAccess(getCraftingFor(key));
+            Object[] patternElements4 = ListTraversal.elements(patternList4);
+            for (int patternIndex4 = 0, patternCount4 = patternList4.size(); patternIndex4 < patternCount4; patternIndex4++) {
+                var pattern = ListTraversal.get(patternList4, patternElements4, patternIndex4);
+                if (isPseudo(pattern) || !hasFixedAssemblerResult(pattern)) {
+                    capacity = Long.MAX_VALUE;
+                    break;
+                }
+                long made = getPatternOutputCount(pattern, key);
+                if (made <= 0) continue;
+                long times = Long.MAX_VALUE;
+                long feedback = 0;
+                for (var input : pattern.getInputs()) {
+                    var options = input.getPossibleInputs();
+                    if (options.length == 1 && options[0].what().equals(key)) {
+                        feedback = KeyAmounts.add(key, feedback, KeyAmounts.multiply(key, options[0].amount(), input.getMultiplier()));
+                        continue;
+                    }
+                    long templates = 0;
+                    var seen = new ObjectOpenHashSet<AEKey>();
+                    for (var option : options)
+                        if (seen.add(option.what())) templates = LongMath.saturatedAdd(templates,
+                            boundaryCapacity(option.what(), visiting) / option.amount());
+                    times = Math.min(times, templates / input.getMultiplier());
+                }
+                if (feedback > 0) {
+                    if (stocked < feedback || made <= feedback) times = 0;
+                    made = Math.max(0, made - feedback);
+                }
+                capacity = LongMath.saturatedAdd(capacity, LongMath.saturatedMultiply(times, made));
+            }
+        }
+        visiting.remove(key);
+        boundaryCapacities.put(key, capacity);
+        return capacity;
+    }
 
-    CraftingAssemblerSimulation assemblerSimulation(appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern pattern) {
+    private LocalComponentPlan previewLocalComponent(List<CraftingGraphNode> nodes,
+                                                     @Nullable CraftingGraphNode requestedNode,
+                                                     long requestedAmount,
+                                                     CraftingSimulationState parent)
+        throws InterruptedException, CraftBranchFailure {
+        var fixed = StaticComponentPlanner.tryPlan(this, nodes, requestedNode, requestedAmount, parent);
+        if (fixed != null) {
+            this.attemptMetrics.recordStaticComponentPlan();
+            if (requestedNode == null && this.graph != null && !nodes.isEmpty()) {
+                int componentId = this.graph.getTopology().getComponentId(nodes.getFirst());
+                this.graph.setSccPlan(componentId, SccPlan.localPlan(componentId, nodes,
+                    fixed.plan().boundaryDemands(), fixed.delta()));
+            }
+            this.attemptMetrics.recordLocalComponentPlan();
+            return fixed.plan();
+        }
+        var scope = new ObjectOpenHashSet<AEKey>();
+        var nodeList2 = ListTraversal.randomAccess(nodes);
+        Object[] nodeElements2 = ListTraversal.elements(nodeList2);
+        for (int nodeIndex3 = 0, nodeCount2 = nodeList2.size(); nodeIndex3 < nodeCount2; nodeIndex3++) {
+            var node = ListTraversal.get(nodeList2, nodeElements2, nodeIndex3);
+            scope.add(node.getWhat());
+        }
+
+        var localInventory = new ChildCraftingSimulationState(parent);
+        var roots = new Reference2ObjectOpenHashMap<CraftingGraphNode, CraftingTreeNode>();
+        try (var context = enterLocalUnit(scope)) {
+            var nodesList = ListTraversal.randomAccess(nodes);
+            Object[] nodesElements = ListTraversal.elements(nodesList);
+            int nodesSize = nodesList.size();
+            for (int nodeIndex = 0; nodeIndex < nodesSize; nodeIndex++) {
+                var node = ListTraversal.get(nodesList, nodesElements, nodeIndex);
+                long nodeDemand = requestedNode == null ? node.getDemandAmount()
+                    : node == requestedNode ? requestedAmount : 0;
+                if (nodeDemand <= 0 || node.getPattern() == null) continue;
+                var root = new CraftingTreeNode(this, node.getWhat(), 1, null, -1);
+                var transaction = new ChildCraftingSimulationState(localInventory);
+                var marker = createCalculationMarker();
+                try {
+                    root.request(transaction, nodeDemand, null);
+                    transaction.applyDiff(localInventory);
+                    roots.put(node, root);
+                } catch (CraftBranchFailure failure) {
+                    restoreCalculationMarker(marker);
+                    if (!"crafting_no_net_output".equals(failure.getLocalizedMessageKey())) throw failure;
+                    // A finite/losing component cannot manufacture this extra demand. Report its own
+                    // shortfall, preserving the independently planned graph around the component.
+                    long supplied = node.getWhat().equals(this.output) ? 0
+                        : localInventory.extract(node.getWhat(), nodeDemand, Actionable.MODULATE);
+                    addMissing(node.getWhat(), nodeDemand - supplied);
+                }
+            }
+            // Local roots consume their requested deliveries. Publish them only after every internal
+            // request has finished, so one outside delivery cannot become another root's cycle seed.
+            var nodeList3 = ListTraversal.randomAccess(nodes);
+            Object[] nodeElements3 = ListTraversal.elements(nodeList3);
+            for (int nodeIndex4 = 0, nodeCount3 = nodeList3.size(); nodeIndex4 < nodeCount3; nodeIndex4++) {
+                var node = ListTraversal.get(nodeList3, nodeElements3, nodeIndex4);
+                long amount = requestedNode == null ? node.getDemandAmount()
+                    : node == requestedNode ? requestedAmount : 0;
+                if (amount > 0) localInventory.insert(node.getWhat(), amount, Actionable.MODULATE);
+            }
+            var boundaryDemands = context.boundaryDemands();
+            var diff = localInventory.freezeDiff().separateBoundaryInputs(scope, boundaryDemands);
+            var fragmentBoundaries = keysOf(boundaryDemands);
+            var entries = new ObjectArrayList<LocalComponentPlan.Entry>();
+            var remainingCrafts = new Reference2LongOpenHashMap<IPatternDetails>();
+            remainingCrafts.putAll(localInventory.getCrafts());
+            var displayContext = captureDisplay
+                ? new LocalDisplayFragment.CaptureContext(context.missingDelta())
+                : null;
+            var nodesList2 = ListTraversal.randomAccess(nodes);
+            Object[] nodesElements2 = ListTraversal.elements(nodesList2);
+            int nodesSize2 = nodesList2.size();
+            for (int nodeIndex = 0; nodeIndex < nodesSize2; nodeIndex++) {
+                var node = ListTraversal.get(nodesList2, nodesElements2, nodeIndex);
+                IPatternDetails selected = null;
+                long times = 0;
+                var candidateList3 = ListTraversal.randomAccess(node.getPatternCandidates());
+                Object[] candidateElements3 = ListTraversal.elements(candidateList3);
+                for (int candidateIndex3 = 0, candidateCount3 = candidateList3.size(); candidateIndex3 < candidateCount3; candidateIndex3++) {
+                    var candidate = ListTraversal.get(candidateList3, candidateElements3, candidateIndex3);
+                    long candidateTimes = remainingCrafts.getLong(candidate);
+                    if (candidateTimes > 0) {
+                        selected = candidate;
+                        times = candidateTimes;
+                        remainingCrafts.removeLong(candidate);
+                        break;
+                    }
+                }
+                var root = roots.get(node);
+                if (selected == null && root == null) continue;
+                long nodeDemand = requestedNode == null ? node.getDemandAmount()
+                    : node == requestedNode ? requestedAmount : 0;
+                var display = !captureDisplay
+                    ? null
+                    : root == null
+                        ? new LocalDisplayFragment(node.getWhat(), nodeDemand, 0, List.of())
+                        : LocalDisplayFragment.capture(root, nodeDemand, fragmentBoundaries, displayContext);
+                entries.add(new LocalComponentPlan.Entry(nodeIndex, selected, times, display));
+            }
+            var calculationDelta = context.calculationDelta();
+            if (requestedNode == null && this.graph != null && !nodes.isEmpty()) {
+                int componentId = this.graph.getTopology().getComponentId(nodes.getFirst());
+                if (componentId >= 0) {
+                    this.graph.setSccPlan(componentId, SccPlan.localPlan(
+                        componentId, nodes, boundaryDemands, calculationDelta));
+                }
+            }
+            context.rollback();
+            this.attemptMetrics.recordLocalComponentPlan();
+            return new LocalComponentPlan(entries, boundaryDemands, diff, calculationDelta);
+        }
+    }
+
+    CraftingAssemblerSimulation assemblerSimulation(IMolecularAssemblerSupportedPattern pattern) {
         return assemblerSimulations.computeIfAbsent(pattern, p -> new CraftingAssemblerSimulation(p, level, craftingEvents));
     }
 
-    public boolean hasFixedAssemblerResult(IPatternDetails pattern) {
-        return !(PseudoPatternDetails.unwrap(pattern) instanceof appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern assembler)
-            || assemblerSimulation(assembler).hasFixedResultWithoutRemainders();
+    /**
+     * Encoded quantities are sufficient for fixed-component planning only when no callback or fuzzy choice is needed.
+     */
+    public boolean hasFixedFlow(IPatternDetails pattern) {
+        if (pattern == null || isPseudo(pattern) || !hasFixedAssemblerResult(pattern)) return false;
+        for (var input : pattern.getInputs()) {
+            var options = input.getPossibleInputs();
+            if (options.length != 1 || options[0].amount() <= 0 || input.getMultiplier() <= 0
+                || input.getRemainingKey(options[0].what()) != null || findFuzzyInputProducer(input) != null)
+                return false;
+        }
+        return true;
     }
 
     long getNetworkAmount(AEKey key) {
         return networkInv.getAvailableAmount(key);
     }
 
+    public boolean hasFixedAssemblerResult(IPatternDetails pattern) {
+        return !(PseudoPatternDetails.unwrap(pattern) instanceof IMolecularAssemblerSupportedPattern assembler)
+            || assemblerSimulation(assembler).hasFixedResultWithoutRemainders();
+    }
+
     Set<IPatternDetails> getMissingProducers(KeyCounter missing) {
         var result = new ObjectOpenHashSet<IPatternDetails>();
-        for (var entry : missing) {
+        for (var entryIterator5 = KeyCounterOps.fastIterator(missing); entryIterator5.hasNext(); ) {
+            var entry = entryIterator5.next();
             if (entry.getLongValue() > 0) result.addAll(getCraftingFor(entry.getKey()));
         }
         for (var patterns : patternCache.values()) {
-            for (var pattern : patterns) {
-                for (var output : pattern.getOutputs()) {
+            var patternList5 = ListTraversal.randomAccess(patterns);
+            Object[] patternElements5 = ListTraversal.elements(patternList5);
+            for (int patternIndex5 = 0, patternCount5 = patternList5.size(); patternIndex5 < patternCount5; patternIndex5++) {
+                var pattern = ListTraversal.get(patternList5, patternElements5, patternIndex5);
+                var outputList6 = ListTraversal.randomAccess(pattern.getOutputs());
+                Object[] outputElements6 = ListTraversal.elements(outputList6);
+                for (int outputIndex6 = 0, outputCount6 = outputList6.size(); outputIndex6 < outputCount6; outputIndex6++) {
+                    var output = ListTraversal.get(outputList6, outputElements6, outputIndex6);
                     if (missing.get(output.what()) > 0) result.add(pattern);
                 }
-                if (pattern instanceof appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern assembler) {
+                if (pattern instanceof IMolecularAssemblerSupportedPattern assembler) {
                     var returned = assemblerSimulation(assembler).defaultRemainders();
-                    if (returned != null) for (var output : returned) {
+                    if (returned != null)
+                        for (var outputIterator = KeyCounterOps.fastIterator(returned); outputIterator.hasNext(); ) {
+                            var output = outputIterator.next();
                         if (missing.get(output.getKey()) > 0) result.add(pattern);
                     }
                 }
@@ -782,24 +1112,13 @@ public class ImprovedCraftingCalculation {
 
     KeyCounter recursiveReserveTargets() {
         var targets = new KeyCounter();
-        if (recursiveIngredientReserveAmount > 0) for (var entry : recursiveReserveCandidates) {
+        if (recursiveIngredientReserveAmount > 0)
+            for (var entryIterator6 = KeyCounterOps.fastIterator(recursiveReserveCandidates); entryIterator6.hasNext(); ) {
+                var entry = entryIterator6.next();
             targets.set(entry.getKey(), Math.min(getNetworkAmount(entry.getKey()),
                 LongMath.saturatedMultiply(recursiveIngredientReserveAmount, entry.getLongValue())));
         }
         return targets;
-    }
-
-    static void validateAmounts(ICraftingPlan plan) {
-        var required = new KeyCounter();
-        for (var counter : List.of(plan.usedItems(), plan.missingItems(), plan.emittedItems())) {
-            for (var entry : counter) KeyAmounts.addTo(required, entry.getKey(), entry.getLongValue());
-        }
-        var crafted = new KeyCounter();
-        for (var entry : plan.patternTimes().entrySet()) {
-            for (var output : entry.getKey().getOutputs()) {
-                KeyAmounts.addTo(crafted, output.what(), KeyAmounts.multiply(output.what(), output.amount(), entry.getValue()));
-            }
-        }
     }
 
     private CraftingRecipeCallbacks recipeCallbacks;
@@ -919,13 +1238,32 @@ public class ImprovedCraftingCalculation {
 
     CraftingPlan repairPlan(CraftingPlan plan) throws InterruptedException {
         validateAmounts(plan);
-        if (!plan.executionValidated() && plan.patternTimes().keySet().stream().anyMatch(this::isPseudo)
-            && CraftingCpuReplay.runs(plan, this)) plan.markExecutionValidated();
+        var executionCache = executionCache();
+        boolean reusedExecution = false;
+        if (!plan.executionValidated() && executionCache != null) {
+            var cached = executionCache.repair(plan, this);
+            if (cached != null) {
+                plan = cached;
+                plan.markExecutionValidated();
+                reusedExecution = true;
+            }
+        }
+        if (!plan.executionValidated()) {
+            boolean hasPseudo = false;
+            for (var pattern : plan.patternTimes().keySet())
+                if (isPseudo(pattern)) {
+                    hasPseudo = true;
+                    break;
+                }
+            if (hasPseudo && CraftingCpuReplay.runs(plan, this)) plan.markExecutionValidated();
+        }
         if (!plan.executionValidated()) {
             plan = CraftingPlanCompactor.repair(plan, this);
             validateAmounts(plan);
             if (plan.missingItems().isEmpty()) plan.markExecutionValidated();
         }
+        plan = CraftingPlanPruner.optimize(plan, this);
+        if (executionCache != null && !reusedExecution) executionCache.remember(plan, this);
         plan.normalizeFinalOutputLedger(this);
         plan.useActualAllocationsForDisplay(this);
         return plan;
@@ -936,6 +1274,7 @@ public class ImprovedCraftingCalculation {
     }
 
     private void resetAttemptState() {
+        boundaryCapacities.clear();
         this.greedyAttempt = false;
         this.simulate = false;
         this.allowMissing = true;
@@ -1054,16 +1393,9 @@ public class ImprovedCraftingCalculation {
         this.graph = graph;
         try {
             this.preserveGraphForMetadata = true;
-            var plan = graph.requiresLegacyFallback() ? runCraftAttempt(productionAmount, productionAmount)
-                : runGraphBasedAttemptBody(graph, productionAmount, graphCalculationStart);
+            var plan = runGraphBasedAttemptBody(graph, productionAmount, graphCalculationStart);
             if (plan == null || plan.missingItems().isEmpty() || !(graph.hasAlternatives() || plan.multiplePaths())) {
                 return plan;
-            }
-            // First exhaust the available recipes in provider priority order, including partial batches.
-            if (tree == null) {
-                var split = runCraftAttempt(productionAmount, productionAmount);
-                if (split != null) plan = split;
-                if (plan.missingItems().isEmpty()) return plan;
             }
             return tryAlternatives(plan, productionAmount);
         } finally {
@@ -1086,11 +1418,14 @@ public class ImprovedCraftingCalculation {
         try {
             var plan = priority;
             for (int round = 0; round < 4; round++) {
-                for (var entry : plan.missingItems()) scarcity.addTo(entry.getKey(), 1);
+                for (var entryIterator8 = KeyCounterOps.fastIterator(plan.missingItems()); entryIterator8.hasNext(); ) {
+                    var entry = entryIterator8.next();
+                    scarcity.addTo(entry.getKey(), 1);
+                }
                 var choices = new GraphBuilder(this).choosePatterns(output, scarcity);
                 if (choices.isEmpty() || !tried.add(choices)) break;
-                if (choices.size() > 1) {
-                    for (var choice : choices.entrySet()) {
+                if (choices.size() > 1 && previousGraph.getNodeCount() <= PARTIAL_ALTERNATIVE_MAX_NODES) {
+                    for (var choice : Object2ObjectMaps.fastIterable(choices)) {
                         if (partial.size() == 16) break;
                         partial.add(Map.of(choice.getKey(), choice.getValue()));
                     }
@@ -1131,8 +1466,7 @@ public class ImprovedCraftingCalculation {
         try {
             resetAttemptState();
             graph = new GraphBuilder(this).buildGraph(output, amount);
-            return graph.requiresLegacyFallback() ? runCraftAttempt(amount, amount)
-                : runGraphBasedAttemptBody(graph, amount, System.nanoTime());
+            return runGraphBasedAttemptBody(graph, amount, System.nanoTime());
         } catch (AlternativeLimit | AmountOverflowException unavailableChoice) {
             return null;
         } finally {
@@ -1157,12 +1491,69 @@ public class ImprovedCraftingCalculation {
 
     private CraftingPlan runGraphBasedAttemptBody(CraftingGraph graph, long productionAmount,
                                                   long graphCalculationStart) throws InterruptedException {
+        var previousMinimums = minimumPatternCrafts;
+        minimumPatternCrafts = new Reference2LongOpenHashMap<>();
+        try {
+            CraftingPlan plan = null;
+            for (int pass = 0; pass < 16; pass++) {
+                if (pass > 0) {
+                    resetAttemptState();
+                    graph.resetForReuse();
+                    graph.getRootNode().setDemandAmount(productionAmount);
+                    this.graph = graph;
+                }
+                plan = runGraphBasedAttemptOnce(graph, productionAmount, graphCalculationStart);
+                var producers = new Object2ObjectOpenHashMap<AEKey, IPatternDetails>();
+                var nodeList4 = ListTraversal.randomAccess(graph.getAllNodes());
+                Object[] nodeElements4 = ListTraversal.elements(nodeList4);
+                for (int nodeIndex5 = 0, nodeCount4 = nodeList4.size(); nodeIndex5 < nodeCount4; nodeIndex5++) {
+                    var node = ListTraversal.get(nodeList4, nodeElements4, nodeIndex5);
+                    var pattern = node.getPattern();
+                    if (pattern == null || plan.patternTimes().getLong(pattern) <= 0 || node.isLocalUnit() || isPseudo(pattern)
+                        || pattern instanceof IMolecularAssemblerSupportedPattern) continue;
+                    var outputList8 = ListTraversal.randomAccess(pattern.getOutputs());
+                    Object[] outputElements8 = ListTraversal.elements(outputList8);
+                    for (int outputIndex8 = 0, outputCount8 = outputList8.size(); outputIndex8 < outputCount8; outputIndex8++) {
+                        var output = ListTraversal.get(outputList8, outputElements8, outputIndex8);
+                        if (!output.what().equals(node.getWhat()) && getDirectPatternNetOutput(pattern, output.what()) > 0)
+                            producers.putIfAbsent(output.what(), pattern);
+                    }
+                }
+                var deficits = CraftingCpuReplay.materialDeficits(plan, producers.keySet(), this);
+                if (deficits == null || deficits.isEmpty()) return plan;
+                boolean changed = false;
+                for (var deficitIterator = KeyCounterOps.fastIterator(deficits); deficitIterator.hasNext(); ) {
+                    var deficit = deficitIterator.next();
+                    var producer = producers.get(deficit.getKey());
+                    if (producer == null) continue;
+                    long required = KeyAmounts.add(deficit.getKey(), plan.patternTimes().getLong(producer),
+                        divideCeil(deficit.getLongValue(), getDirectPatternNetOutput(producer, deficit.getKey())));
+                    if (required > minimumCrafts(producer)) {
+                        minimumPatternCrafts.put(producer, required);
+                        changed = true;
+                    }
+                }
+                if (!changed) return plan;
+            }
+            // A non-productive boundary may not settle. Its executable shortage plan is still valid;
+            // completion is established by the normal CPU repair, never by restarting the whole graph.
+            return plan;
+        } finally {
+            minimumPatternCrafts = previousMinimums;
+        }
+    }
+
+    private CraftingPlan runGraphBasedAttemptOnce(CraftingGraph graph, long productionAmount,
+                                                  long graphCalculationStart) throws InterruptedException {
         recordPerformanceCount("graphNodes", graph.getNodeCount());
         recordPerformanceCount("graphEdges", graph.getEdgeCount());
         long sccUnits = 0;
         var topology = graph.getTopology();
         if (topology.isCondensed()) {
-            for (var component : topology.getComponents()) {
+            var componentList = ListTraversal.randomAccess(topology.getComponents());
+            Object[] componentElements = ListTraversal.elements(componentList);
+            for (int componentIndex = 0, componentCount = componentList.size(); componentIndex < componentCount; componentIndex++) {
+                var component = ListTraversal.get(componentList, componentElements, componentIndex);
                 if (component.cyclic()) {
                     sccUnits++;
                 }
@@ -1176,60 +1567,24 @@ public class ImprovedCraftingCalculation {
             propagation.propagate(graph, planningInventory);
             return null;
         });
-        if (!this.captureDisplay && graph.requiresLegacyFallback()) {
-            var result = runCraftAttempt(productionAmount, productionAmount);
-            this.graph = graph;
-            return result;
-        }
         boolean hasLocalComponents = false;
-        if (topology.isCondensed()) {
-            for (var component : topology.getComponents()) {
-                if (!component.cyclic() || component.nodes().getFirst().getLocalComponentId() < 0) continue;
-                try {
-                    var plan = previewLocalComponent(component.nodes(), this.networkInv);
-                    graph.setLocalComponentPlan(component.id(), plan);
-                    hasLocalComponents = true;
-                } catch (CraftBranchFailure failure) {
-                    throw new IllegalStateException("Failed to discover recursive crafting component "
-                        + component.id(), failure);
-                }
-            }
-        }
         long localUnits = 0;
-        boolean hasLocalUnits = false;
-        for (var node : graph.getAllNodes()) {
-            if (!node.isLocalUnit()) continue;
-            localUnits++;
-            if (node.getLocalComponentId() >= 0 || node.getDemandAmount() <= 0) continue;
-            hasLocalUnits = true;
-            try {
-                var discovery = previewLocalUnit(node.getWhat(), node.getPatternCandidates(),
-                    node.getDemandAmount(), Set.of(node.getWhat()), this.networkInv);
-                node.setPlannedBoundaryDemands(discovery.boundaryDemands());
-                // Reuse the discovery plan at execution time when the demand and inventory still match, avoiding a
-                // second full legacy solve for the same unit.
-                graph.setLocalUnitPlan(node, discovery);
-            } catch (CraftBranchFailure failure) {
-                throw new IllegalStateException("Failed to discover local crafting unit " + node.getWhat(), failure);
-            }
+        var nodeList5 = ListTraversal.randomAccess(graph.getAllNodes());
+        Object[] nodeElements5 = ListTraversal.elements(nodeList5);
+        for (int nodeIndex6 = 0, nodeCount5 = nodeList5.size(); nodeIndex6 < nodeCount5; nodeIndex6++) {
+            var node = ListTraversal.get(nodeList5, nodeElements5, nodeIndex6);
+            if (node.isLocalUnit()) localUnits++;
+            if (topology.isCondensed() && node.getLocalComponentId() >= 0) hasLocalComponents = true;
         }
+        boolean hasLocalUnits = localUnits > 0;
         recordPerformanceCount("localUnits", localUnits);
         recordPerformanceCount("nativeUnits", graph.getNodeCount() - localUnits);
-        if (hasLocalUnits || hasLocalComponents) {
-            for (var node : graph.getAllNodes()) {
-                node.resetPlanningAmounts();
-            }
-            var root = graph.getRootNode();
-            if (root == null) throw new IllegalStateException("Graph has no root node");
-            root.setDemandAmount(productionAmount);
-            timed("propagateLocalDemand", () -> {
-                propagation.propagate(graph);
-                return null;
-            });
-        }
 
         if (topology.isCondensed()) {
-            for (var component : topology.getComponents()) {
+            var componentList2 = ListTraversal.randomAccess(topology.getComponents());
+            Object[] componentElements2 = ListTraversal.elements(componentList2);
+            for (int componentIndex2 = 0, componentCount2 = componentList2.size(); componentIndex2 < componentCount2; componentIndex2++) {
+                var component = ListTraversal.get(componentList2, componentElements2, componentIndex2);
                 if (!component.cyclic()) continue;
                 var sccPlan = graph.getSccPlan(component.id());
                 if (sccPlan != null && sccPlan.local()) {
@@ -1248,8 +1603,11 @@ public class ImprovedCraftingCalculation {
             executor.applyGraph(craftingInventory);
         }
 
+        reconcileGraphShortages(craftingInventory);
         applyRecursiveIngredientReserve(craftingInventory);
-        clearResolvedRecursiveMissingItems(craftingInventory);
+        // Graph edges and committed component transactions already report actual input shortfalls.
+        // Tree closure heuristics can see a positive producer elsewhere and erase that real shortage,
+        // even though all of its output was consumed by other graph nodes.
         addRecursiveMissingSeedsToPlan();
         craftingInventory.addBytes((double) graph.getNodeCount() * 8);
         if (this.capturedDisplay != null) {
@@ -1258,8 +1616,52 @@ public class ImprovedCraftingCalculation {
         this.attemptMetrics.recordGraphCalculation(System.nanoTime() - graphCalculationStart);
         var plan = CraftingSimulationState.buildCraftingPlan(craftingInventory, this, productionAmount);
         if (!hasLocalUnits && !hasLocalComponents && CraftingCpuReplay.validatesNativeRecipes(plan, this)
-            && (!topology.isCondensed() || CraftingCpuReplay.runs(plan, this))) plan.markExecutionValidated();
+            && CraftingCpuReplay.runs(plan, this)) plan.markExecutionValidated();
         return plan;
+    }
+
+    private void reconcileGraphShortages(CraftingSimulationState inventory) {
+        var uncertainGroups = new ObjectOpenHashSet<Object>();
+        var returnedInputs = new ObjectOpenHashSet<AEKey>();
+        for (var pattern : inventory.getCrafts().keySet()) {
+            for (var input : pattern.getInputs()) {
+                for (var possible : input.getPossibleInputs()) {
+                    var productList = ListTraversal.randomAccess(pattern.getOutputs());
+                    Object[] productElements = ListTraversal.elements(productList);
+                    for (int productIndex = 0, productCount = productList.size(); productIndex < productCount; productIndex++) {
+                        var product = ListTraversal.get(productList, productElements, productIndex);
+                        if (product.what().equals(possible.what())) {
+                            returnedInputs.add(possible.what());
+                            break;
+                        }
+                    }
+                }
+                if (!(pattern instanceof IMolecularAssemblerSupportedPattern)
+                    && input.getPossibleInputs().length == 1) continue;
+                for (var possible : input.getPossibleInputs()) uncertainGroups.add(possible.what().getPrimaryKey());
+            }
+        }
+        for (var entryIterator9 = KeyCounterOps.fastIterator(missing); entryIterator9.hasNext(); ) {
+            var entry = entryIterator9.next();
+            var key = entry.getKey();
+            if (entry.getLongValue() <= 0 || key.equals(output) || recursiveMissingSeeds.get(key) > 0
+                || returnedInputs.contains(key)
+                || uncertainGroups.contains(key.getPrimaryKey())) continue;
+            long supplied = inventory.extract(key, entry.getLongValue(), Actionable.MODULATE);
+            entry.setValue(entry.getLongValue() - supplied);
+        }
+        missing.removeZeros();
+    }
+
+    private long getDirectPatternNetOutput(IPatternDetails pattern, AEKey key) {
+        long amount = getPatternOutputCount(pattern, key);
+        for (var input : pattern.getInputs()) {
+            var possible = input.getPossibleInputs();
+            if (possible.length != 1) return 0;
+            if (key.equals(possible[0].what())) amount = KeyAmounts.subtract(key, amount,
+                KeyAmounts.multiply(key, possible[0].amount(), input.getMultiplier()));
+        }
+        return amount;
     }
 
     /**
@@ -1276,6 +1678,13 @@ public class ImprovedCraftingCalculation {
         this.attemptMetrics.recordLocalReplan();
         recordPerformanceCount("localReplans", 1);
     }
+
+    public void recordNativePatternPlan() {
+        this.attemptMetrics.recordNativePatternPlan();
+    }
+
+    void recordLocalFixedBatch() {
+        this.attemptMetrics.recordLocalFixedBatch(); }
 
     @Nullable CraftingGraphDisplaySnapshot.Builder replayDisplay() throws InterruptedException {
         if (!this.captureDisplay) {
@@ -1294,19 +1703,31 @@ public class ImprovedCraftingCalculation {
             return null;
         }
         for (var patterns : this.patternCache.values()) {
-            for (int i = 0, size = patterns.size(); i < size; i++) {
-                isPseudo(patterns.get(i));
+            var patternsList2 = ListTraversal.randomAccess(patterns);
+            Object[] patternsElements2 = ListTraversal.elements(patternsList2);
+            int patternsSize2 = patternsList2.size();
+            for (int i = 0, size = patternsSize2; i < size; i++) {
+                isPseudo(ListTraversal.get(patternsList2, patternsElements2, i));
             }
         }
-        for (int i = 0, size = this.additionalPatterns.size(); i < size; i++) {
-            isPseudo(this.additionalPatterns.get(i));
+        var additionalPatternsList2 = ListTraversal.randomAccess(this.additionalPatterns);
+        Object[] additionalPatternsElements2 = ListTraversal.elements(additionalPatternsList2);
+        int additionalPatternsSize2 = additionalPatternsList2.size();
+        for (int i = 0, size = additionalPatternsSize2; i < size; i++) {
+            isPseudo(ListTraversal.get(additionalPatternsList2, additionalPatternsElements2, i));
         }
         var graph = this.graph;
         if (graph != null) {
-            for (var node : graph.getAllNodes()) {
+            var nodeList6 = ListTraversal.randomAccess(graph.getAllNodes());
+            Object[] nodeElements6 = ListTraversal.elements(nodeList6);
+            for (int nodeIndex7 = 0, nodeCount6 = nodeList6.size(); nodeIndex7 < nodeCount6; nodeIndex7++) {
+                var node = ListTraversal.get(nodeList6, nodeElements6, nodeIndex7);
                 var candidates = node.getPatternCandidates();
-                for (int i = 0, size = candidates.size(); i < size; i++) {
-                    isPseudo(candidates.get(i));
+                var candidatesList = ListTraversal.randomAccess(candidates);
+                Object[] candidatesElements = ListTraversal.elements(candidatesList);
+                int candidatesSize2 = candidatesList.size();
+                for (int i = 0, size = candidatesSize2; i < size; i++) {
+                    isPseudo(ListTraversal.get(candidatesList, candidatesElements, i));
                 }
                 if (node.getPattern() != null) {
                     isPseudo(node.getPattern());
@@ -1446,8 +1867,11 @@ public class ImprovedCraftingCalculation {
     }
 
     boolean isRequesting(AEKey what) {
-        for (int i = 0; i < this.requestStack.size(); i++) {
-            if (this.requestStack.get(i).equals(what)) {
+        var requestStackList = this.requestStack;
+        Object[] requestStackElements = requestStackList.elements();
+        int requestStackSize = requestStackList.size();
+        for (int i = 0; i < requestStackSize; i++) {
+            if (requestStackElements[i].equals(what)) {
                 return true;
             }
         }
@@ -1455,8 +1879,11 @@ public class ImprovedCraftingCalculation {
     }
 
     boolean isCheckingAvailability(AEKey what) {
-        for (int i = 0; i < this.availabilityStack.size(); i++) {
-            if (this.availabilityStack.get(i).equals(what)) {
+        var availabilityStackList = this.availabilityStack;
+        Object[] availabilityStackElements = availabilityStackList.elements();
+        int availabilityStackSize = availabilityStackList.size();
+        for (int i = 0; i < availabilityStackSize; i++) {
+            if (availabilityStackElements[i].equals(what)) {
                 return true;
             }
         }
@@ -1507,8 +1934,11 @@ public class ImprovedCraftingCalculation {
 
     long getCycleNetOutput(AEKey what) {
         int requestIndex = -1;
-        for (int i = this.requestStack.size() - 1; i >= 0; i--) {
-            if (this.requestStack.get(i).equals(what)) {
+        var requestStackList2 = this.requestStack;
+        Object[] requestStackElements2 = requestStackList2.elements();
+        int requestStackSize2 = requestStackList2.size();
+        for (int i = requestStackSize2 - 1; i >= 0; i--) {
+            if (requestStackElements2[i].equals(what)) {
                 requestIndex = i;
                 break;
             }
@@ -1518,8 +1948,11 @@ public class ImprovedCraftingCalculation {
         }
 
         long netOutput = 0;
-        for (int i = requestIndex; i < this.processStack.size(); i++) {
-            var process = this.processStack.get(i);
+        var processStackList = this.processStack;
+        Object[] processStackElements = processStackList.elements();
+        int processStackSize = processStackList.size();
+        for (int i = requestIndex; i < processStackSize; i++) {
+            var process = (((CraftingTreeProcess) processStackElements[i]));
             netOutput = LongMath.saturatedAdd(netOutput, process.getOutputCount(what));
             netOutput = LongMath.saturatedSubtract(netOutput, process.getInputCount(what));
         }
@@ -1710,8 +2143,11 @@ public class ImprovedCraftingCalculation {
     }
 
     private int findRecursiveRequestIndex(AEKey what) {
-        for (int i = this.requestStack.size() - 1; i >= 0; i--) {
-            if (this.requestStack.get(i).equals(what)) {
+        var requestStackList3 = this.requestStack;
+        Object[] requestStackElements3 = requestStackList3.elements();
+        int requestStackSize3 = requestStackList3.size();
+        for (int i = requestStackSize3 - 1; i >= 0; i--) {
+            if (requestStackElements3[i].equals(what)) {
                 return i;
             }
         }
@@ -1733,7 +2169,8 @@ public class ImprovedCraftingCalculation {
         expandRecursiveNetClosure(netByKey, inputKeys, includedPatterns);
 
         boolean hasPositiveNet = false;
-        for (var entry : netByKey) {
+        for (var entryIterator10 = KeyCounterOps.fastIterator(netByKey); entryIterator10.hasNext(); ) {
+            var entry = entryIterator10.next();
             if (entry.getLongValue() > 0) {
                 hasPositiveNet = true;
                 break;
@@ -1780,7 +2217,8 @@ public class ImprovedCraftingCalculation {
         includedPatterns.add(pattern);
         accumulatePatternNet(netByKey, pattern);
         expandRecursiveNetClosure(netByKey, null, includedPatterns);
-        for (var entry : netByKey) {
+        for (var entryIterator11 = KeyCounterOps.fastIterator(netByKey); entryIterator11.hasNext(); ) {
+            var entry = entryIterator11.next();
             if (entry.getLongValue() > 0) {
                 return true;
             }
@@ -1860,8 +2298,11 @@ public class ImprovedCraftingCalculation {
 
     private long getRecursiveSeedAmount(AEKey seed, int requestIndex) {
         if (requestIndex >= 0 && requestIndex < this.processStack.size()) {
-            for (int i = requestIndex; i < this.processStack.size(); i++) {
-                var process = this.processStack.get(i);
+            var processStackList2 = this.processStack;
+            Object[] processStackElements2 = processStackList2.elements();
+            int processStackSize2 = processStackList2.size();
+            for (int i = requestIndex; i < processStackSize2; i++) {
+                var process = (((CraftingTreeProcess) processStackElements2[i]));
                 long amount = process.getInputCount(seed);
                 if (amount > 0) {
                     return amount;
@@ -1945,11 +2386,15 @@ public class ImprovedCraftingCalculation {
         this.applyingRecursiveIngredientReserve = true;
         try {
             var reserveCandidates = new ObjectArrayList<AEKey>();
-            for (var entry : this.recursiveReserveCandidates) {
+            for (var entryIterator12 = KeyCounterOps.fastIterator(this.recursiveReserveCandidates); entryIterator12.hasNext(); ) {
+                var entry = entryIterator12.next();
                 reserveCandidates.add(entry.getKey());
             }
-            for (int i = 0; i < reserveCandidates.size(); i++) {
-                var what = reserveCandidates.get(i);
+            var reserveCandidatesList = reserveCandidates;
+            Object[] reserveCandidatesElements = reserveCandidatesList.elements();
+            int reserveCandidatesSize = reserveCandidatesList.size();
+            for (int i = 0; i < reserveCandidatesSize; i++) {
+                var what = (((AEKey) reserveCandidatesElements[i]));
                 if (protectedMissingSeeds.get(what) > 0) {
                     continue;
                 }
@@ -2050,11 +2495,11 @@ public class ImprovedCraftingCalculation {
     public CalculationMarker createCalculationMarker() {
         var recursiveFinalOutputInputs = new ObjectOpenHashSet<>(this.recursiveFinalOutputInputs);
         var recursiveReserveCandidates = new KeyCounter();
-        recursiveReserveCandidates.addAll(this.recursiveReserveCandidates);
+        KeyCounterOps.addAll(recursiveReserveCandidates, this.recursiveReserveCandidates);
         KeyCounter reserveProtectedMissingSeeds = null;
         if (this.reserveProtectedMissingSeeds != null) {
             reserveProtectedMissingSeeds = new KeyCounter();
-            reserveProtectedMissingSeeds.addAll(this.reserveProtectedMissingSeeds);
+            KeyCounterOps.addAll(reserveProtectedMissingSeeds, this.reserveProtectedMissingSeeds);
         }
         return new CalculationMarker(
             getMissingItemsMarker(),
@@ -2082,7 +2527,7 @@ public class ImprovedCraftingCalculation {
         this.recursiveFinalOutputInputs.clear();
         this.recursiveFinalOutputInputs.addAll(marker.recursiveFinalOutputInputs());
         this.recursiveReserveCandidates.clear();
-        this.recursiveReserveCandidates.addAll(marker.recursiveReserveCandidates());
+        KeyCounterOps.addAll(this.recursiveReserveCandidates, marker.recursiveReserveCandidates());
         restoreRecursiveDisplayRequestsMarker(marker.recursiveDisplayRequests());
         restoreIntermediateFinalOutputMarker(marker.intermediateFinalOutputAmount());
         if (marker.reserveProtectedMissingSeeds() == null) {
@@ -2099,7 +2544,7 @@ public class ImprovedCraftingCalculation {
 
     public CalculationDelta createCalculationDelta(CalculationMarker before) {
         var displayRequests = new Reference2LongOpenHashMap<CraftingTreeNode>();
-        for (var entry : this.recursiveDisplayRequests.reference2LongEntrySet()) {
+        for (var entry : Reference2LongMaps.fastIterable(this.recursiveDisplayRequests)) {
             long delta = entry.getLongValue() - before.recursiveDisplayRequests().getLong(entry.getKey());
             if (delta > 0) {
                 displayRequests.put(entry.getKey(), delta);
@@ -2122,7 +2567,7 @@ public class ImprovedCraftingCalculation {
     }
 
     public void mergeCalculationDelta(CalculationDelta delta) {
-        this.missing.addAll(delta.missingItems());
+        KeyCounterOps.addAll(this.missing, delta.missingItems());
         mergeCounterMaximum(this.recursiveMissingSeeds, delta.recursiveMissingSeeds());
         this.realSeededRecursiveRequests.removeAll(delta.removedRealSeededRecursiveRequests());
         this.realSeededRecursiveRequests.addAll(delta.realSeededRecursiveRequests());
@@ -2133,7 +2578,7 @@ public class ImprovedCraftingCalculation {
         this.recursiveFinalOutputInputs.removeAll(delta.removedRecursiveFinalOutputInputs());
         this.recursiveFinalOutputInputs.addAll(delta.recursiveFinalOutputInputs());
         mergeCounterMaximum(this.recursiveReserveCandidates, delta.recursiveReserveCandidates());
-        for (var entry : delta.recursiveDisplayRequests().reference2LongEntrySet()) {
+        for (var entry : Reference2LongMaps.fastIterable(delta.recursiveDisplayRequests())) {
             addRecursiveDisplayRequest(entry.getKey(), entry.getLongValue());
         }
         addIntermediateFinalOutput(delta.intermediateFinalOutputAmount());
@@ -2213,7 +2658,7 @@ public class ImprovedCraftingCalculation {
             throw new IllegalStateException("No local crafting unit is active");
         }
         var result = new KeyCounter();
-        result.addAll(this.localBoundaryDemands);
+        KeyCounterOps.addAll(result, this.localBoundaryDemands);
         this.localUnitMode = false;
         this.localUnitScope = null;
         this.localBoundaryDemands = null;
@@ -2225,7 +2670,8 @@ public class ImprovedCraftingCalculation {
     }
 
     private void restoreProtectedRecursiveMissingSeeds(KeyCounter protectedSeeds) {
-        for (var entry : protectedSeeds) {
+        for (var entryIterator13 = KeyCounterOps.fastIterator(protectedSeeds); entryIterator13.hasNext(); ) {
+            var entry = entryIterator13.next();
             long current = this.recursiveMissingSeeds.get(entry.getKey());
             if (current < entry.getLongValue()) {
                 this.recursiveMissingSeeds.add(entry.getKey(), entry.getLongValue() - current);
@@ -2245,7 +2691,8 @@ public class ImprovedCraftingCalculation {
     }
 
     private void addRecursiveMissingSeedsToPlan() {
-        for (var entry : this.recursiveMissingSeeds) {
+        for (var entryIterator14 = KeyCounterOps.fastIterator(this.recursiveMissingSeeds); entryIterator14.hasNext(); ) {
+            var entry = entryIterator14.next();
             if (hasRealSeededRecursiveRequestFor(entry.getKey()) || this.realRecursiveSeeds.contains(entry.getKey())
                 || this.realSeededRecursiveKeys.contains(entry.getKey())
                 || this.missing.get(entry.getKey()) >= entry.getLongValue()) {
@@ -2257,7 +2704,8 @@ public class ImprovedCraftingCalculation {
 
     private void clearResolvedRecursiveMissingItems(CraftingSimulationState inv) {
         var keys = new ObjectArrayList<AEKey>();
-        for (var entry : this.missing) {
+        for (var entryIterator15 = KeyCounterOps.fastIterator(this.missing); entryIterator15.hasNext(); ) {
+            var entry = entryIterator15.next();
             var key = entry.getKey();
             if (this.realSeededRecursiveKeys.contains(key) || this.realRecursiveSeeds.contains(key)
                 || hasRealSeededRecursiveRequestFor(key)
@@ -2266,8 +2714,11 @@ public class ImprovedCraftingCalculation {
                 keys.add(key);
             }
         }
-        for (int i = 0; i < keys.size(); i++) {
-            this.missing.remove(keys.get(i));
+        var keysList = keys;
+        Object[] keysElements = keysList.elements();
+        int keysSize = keysList.size();
+        for (int i = 0; i < keysSize; i++) {
+            this.missing.remove((((AEKey) keysElements[i])));
         }
     }
 
@@ -2289,7 +2740,8 @@ public class ImprovedCraftingCalculation {
     }
 
     private void addRealSeededRecursiveKeys(KeyCounter netByKey) {
-        for (var entry : netByKey) {
+        for (var entryIterator16 = KeyCounterOps.fastIterator(netByKey); entryIterator16.hasNext(); ) {
+            var entry = entryIterator16.next();
             if (entry.getLongValue() >= 0) {
                 var key = entry.getKey();
                 if (isReserveProtectedMissingSeed(key)) {
@@ -2302,7 +2754,8 @@ public class ImprovedCraftingCalculation {
     }
 
     private void addRecursiveReserveCandidates(RecursiveNet recursiveNet) {
-        for (var entry : recursiveNet.netByKey()) {
+        for (var entryIterator17 = KeyCounterOps.fastIterator(recursiveNet.netByKey()); entryIterator17.hasNext(); ) {
+            var entry = entryIterator17.next();
             AEKey key = entry.getKey();
             if (entry.getLongValue() < 0 || isReserveProtectedMissingSeed(key)) {
                 continue;
@@ -2328,21 +2781,25 @@ public class ImprovedCraftingCalculation {
         // Collect all currently negative keys once, then expand each until it turns positive or has no new pattern.
         // Newly negative keys introduced by an expansion are appended to the queue, so the whole net table is only
         // scanned once instead of on every closure round.
-        var pending = new ObjectArrayList<AEKey>();
+        var pending = new ObjectArrayFIFOQueue<AEKey>();
         var queued = new ObjectOpenHashSet<AEKey>();
-        for (var entry : netByKey) {
+        for (var entryIterator18 = KeyCounterOps.fastIterator(netByKey); entryIterator18.hasNext(); ) {
+            var entry = entryIterator18.next();
             if (entry.getLongValue() < 0 && queued.add(entry.getKey())) {
-                pending.add(entry.getKey());
+                pending.enqueue(entry.getKey());
             }
         }
 
-        for (int i = 0; i < pending.size(); i++) {
-            var key = pending.get(i);
+        while (!pending.isEmpty()) {
+            var key = pending.dequeue();
             while (netByKey.get(key) < 0) {
                 var patterns = this.getCraftingFor(key);
                 IPatternDetails selected = null;
-                for (int j = 0, size = patterns.size(); j < size; j++) {
-                    var pattern = patterns.get(j);
+                var patternsList3 = ListTraversal.randomAccess(patterns);
+                Object[] patternsElements3 = ListTraversal.elements(patternsList3);
+                int patternsSize3 = patternsList3.size();
+                for (int j = 0, size = patternsSize3; j < size; j++) {
+                    var pattern = ListTraversal.get(patternsList3, patternsElements3, j);
                     if (includedPatterns.add(pattern)) {
                         selected = pattern;
                         break;
@@ -2352,9 +2809,14 @@ public class ImprovedCraftingCalculation {
                     break;
                 }
                 accumulatePatternNet(netByKey, inputKeys, selected, 1);
-                for (var entry : netByKey) {
-                    if (entry.getLongValue() < 0 && queued.add(entry.getKey())) {
-                        pending.add(entry.getKey());
+                // Only consumed keys can become newly negative. Scanning the accumulated closure here made
+                // each recursive analysis quadratic in the size of the entire reachable recipe network.
+                for (var input : selected.getInputs()) {
+                    var possible = input.getPossibleInputs();
+                    if (possible.length == 0) continue;
+                    var consumed = possible[0].what();
+                    if (netByKey.get(consumed) < 0 && queued.add(consumed)) {
+                        pending.enqueue(consumed);
                     }
                 }
             }
@@ -2365,7 +2827,8 @@ public class ImprovedCraftingCalculation {
         for (int guard = 0; guard < 128; guard++) {
             AEKey missingKey = null;
             long missingAmount = 0;
-            for (var entry : netByKey) {
+            for (var entryIterator19 = KeyCounterOps.fastIterator(netByKey); entryIterator19.hasNext(); ) {
+                var entry = entryIterator19.next();
                 if (entry.getLongValue() < 0) {
                     missingKey = entry.getKey();
                     missingAmount = LongMath.saturatedSubtract(0, entry.getLongValue());
@@ -2380,8 +2843,11 @@ public class ImprovedCraftingCalculation {
             IPatternDetails selectedPattern = null;
             long outputAmount = 0;
             var candidates = this.getCraftingFor(missingKey);
-            for (int i = 0, size = candidates.size(); i < size; i++) {
-                var candidate = candidates.get(i);
+            var candidatesList2 = ListTraversal.randomAccess(candidates);
+            Object[] candidatesElements2 = ListTraversal.elements(candidatesList2);
+            int candidatesSize3 = candidatesList2.size();
+            for (int i = 0, size = candidatesSize3; i < size; i++) {
+                var candidate = ListTraversal.get(candidatesList2, candidatesElements2, i);
                 outputAmount = getPatternOutputCount(candidate, missingKey);
                 if (outputAmount > 0) {
                     selectedPattern = candidate;
@@ -2472,7 +2938,7 @@ public class ImprovedCraftingCalculation {
     Reference2LongMap<CraftingTreeNode> getRecursiveDisplayRequestsDelta(
         Reference2LongMap<CraftingTreeNode> marker) {
         var delta = new Reference2LongOpenHashMap<CraftingTreeNode>();
-        for (var entry : this.recursiveDisplayRequests.reference2LongEntrySet()) {
+        for (var entry : Reference2LongMaps.fastIterable(this.recursiveDisplayRequests)) {
             long valueDelta = entry.getLongValue() - marker.getOrDefault(entry.getKey(), 0L);
             if (valueDelta > 0) {
                 delta.put(entry.getKey(), valueDelta);
@@ -2482,7 +2948,7 @@ public class ImprovedCraftingCalculation {
     }
 
     void addRecursiveDisplayRequests(Reference2LongMap<CraftingTreeNode> delta) {
-        for (var entry : delta.reference2LongEntrySet()) {
+        for (var entry : Reference2LongMaps.fastIterable(delta)) {
             addRecursiveDisplayRequest(entry.getKey(), entry.getLongValue());
         }
     }
@@ -2507,13 +2973,13 @@ public class ImprovedCraftingCalculation {
 
     KeyCounter getRecursiveMissingSeedsMarker() {
         var marker = new KeyCounter();
-        marker.addAll(this.recursiveMissingSeeds);
+        KeyCounterOps.addAll(marker, this.recursiveMissingSeeds);
         return marker;
     }
 
     void restoreRecursiveMissingSeedsMarker(KeyCounter marker) {
         this.recursiveMissingSeeds.clear();
-        this.recursiveMissingSeeds.addAll(marker);
+        KeyCounterOps.addAll(this.recursiveMissingSeeds, marker);
     }
 
     Set<AEKey> getRealSeededRecursiveRequestsMarker() {
@@ -2564,23 +3030,24 @@ public class ImprovedCraftingCalculation {
     }
 
     void applyRecursiveMissingSeedPreview(KeyCounter clearedSeeds, KeyCounter addedSeeds) {
-        for (var entry : clearedSeeds) {
+        for (var entryIterator20 = KeyCounterOps.fastIterator(clearedSeeds); entryIterator20.hasNext(); ) {
+            var entry = entryIterator20.next();
             if (!isReserveProtectedMissingSeed(entry.getKey())) {
                 clearRecursiveMissingSeed(entry.getKey());
             }
         }
-        this.recursiveMissingSeeds.addAll(addedSeeds);
+        KeyCounterOps.addAll(this.recursiveMissingSeeds, addedSeeds);
     }
 
     KeyCounter getMissingItemsMarker() {
         var marker = new KeyCounter();
-        marker.addAll(this.missing);
+        KeyCounterOps.addAll(marker, this.missing);
         return marker;
     }
 
     void restoreMissingItemsMarker(KeyCounter marker) {
         this.missing.clear();
-        this.missing.addAll(marker);
+        KeyCounterOps.addAll(this.missing, marker);
     }
 
     Level getLevel() {
@@ -2628,8 +3095,11 @@ public class ImprovedCraftingCalculation {
             StringBuilder message = new StringBuilder();
             message.append("ImprovedCraftingCalculation issued by %s requesting [%dx%s] breakdown:\n".formatted(
                 getActionSourceName(), this.requestedAmount, this.output));
-            for (int i = 0; i < this.attempts.size(); i++) {
-                var attempt = this.attempts.get(i);
+            var attemptsList = ListTraversal.randomAccess(this.attempts);
+            Object[] attemptsElements = ListTraversal.elements(attemptsList);
+            int attemptsSize = attemptsList.size();
+            for (int i = 0; i < attemptsSize; i++) {
+                var attempt = ListTraversal.get(attemptsList, attemptsElements, i);
                 message.append(" - %s in %d ms\n".formatted(
                     attempt.description(), attempt.stopwatch().elapsed(TimeUnit.MILLISECONDS)));
             }
@@ -2663,7 +3133,10 @@ public class ImprovedCraftingCalculation {
         }
         var graph = this.graph;
         if (graph != null) {
-            for (var node : graph.getAllNodes()) {
+            var nodeList7 = ListTraversal.randomAccess(graph.getAllNodes());
+            Object[] nodeElements7 = ListTraversal.elements(nodeList7);
+            for (int nodeIndex8 = 0, nodeCount7 = nodeList7.size(); nodeIndex8 < nodeCount7; nodeIndex8++) {
+                var node = ListTraversal.get(nodeList7, nodeElements7, nodeIndex8);
                 if (node.getPatternCandidates().size() > 1) {
                     return true;
                 }
@@ -2694,7 +3167,10 @@ public class ImprovedCraftingCalculation {
         long result = 0;
         var graph = this.graph;
         if (graph != null) {
-            for (var node : graph.getAllNodes()) {
+            var nodeList8 = ListTraversal.randomAccess(graph.getAllNodes());
+            Object[] nodeElements8 = ListTraversal.elements(nodeList8);
+            for (int nodeIndex9 = 0, nodeCount8 = nodeList8.size(); nodeIndex9 < nodeCount8; nodeIndex9++) {
+                var node = ListTraversal.get(nodeList8, nodeElements8, nodeIndex9);
                 if (node.getPattern() != null) {
                     result++;
                 }
@@ -2775,6 +3251,15 @@ public class ImprovedCraftingCalculation {
         }
     }
 
+    @Nullable CraftingExecutionCache executionCache() {
+        if (this.memoCache == null || !this.temporaryProviders.isEmpty()) return null;
+        return (CraftingExecutionCache) this.memoCache.asMap().computeIfAbsent(
+            CraftingExecutionCache.CACHE_KEY, ignored -> new CraftingExecutionCache());
+    }
+
+    Object executionSession() {
+        return this.graphCacheGeneration; }
+
     boolean isMemoRecording() {
         return this.memoCache != null && this.memoReplayEnabled;
     }
@@ -2835,14 +3320,15 @@ public class ImprovedCraftingCalculation {
                 throw new IllegalStateException("Local crafting unit is already closed");
             }
             var result = new KeyCounter();
-            result.addAll(this.calculation.localBoundaryDemands);
+            KeyCounterOps.addAll(result, this.calculation.localBoundaryDemands);
             return result;
         }
 
         public KeyCounter missingDelta() {
             if (this.closed) throw new IllegalStateException("Local crafting unit is already closed");
             var result = new KeyCounter();
-            for (var entry : this.calculation.missing) {
+            for (var entryIterator21 = KeyCounterOps.fastIterator(this.calculation.missing); entryIterator21.hasNext(); ) {
+                var entry = entryIterator21.next();
                 long delta = entry.getLongValue() - this.marker.missingItems().get(entry.getKey());
                 if (delta > 0) result.add(entry.getKey(), delta);
             }

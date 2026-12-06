@@ -8,13 +8,16 @@ import appeng.util.CraftingRecipeUtil;
 import com.ae2cpi.AE2CraftingPlanImprove;
 import com.ae2cpi.crafting.TemporaryPseudoCraftingProvider;
 import com.ae2cpi.temporary.TemporaryPseudoCraftingTermMenu;
+import com.ae2cpi.util.ListTraversal;
+import it.unimi.dsi.fastutil.objects.Object2LongLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Object2LongMaps;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import net.minecraft.core.NonNullList;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.crafting.Ingredient;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 
-import java.util.LinkedHashMap;
 import java.util.List;
 
 public final class AE2CpiNetwork {
@@ -106,14 +109,20 @@ public final class AE2CpiNetwork {
 
         var ingredients = CraftingRecipeUtil.ensure3by3CraftingMatrix(recipe);
         var usedSlots = new boolean[ingredients.size()];
-        for (var input : payload.missingInputs()) {
+        var inputList = ListTraversal.randomAccess(payload.missingInputs());
+        Object[] inputElements = ListTraversal.elements(inputList);
+        for (int inputIndex = 0, inputCount = inputList.size(); inputIndex < inputCount; inputIndex++) {
+            var input = ListTraversal.get(inputList, inputElements, inputIndex);
             if (!(input.what() instanceof AEItemKey itemKey)) {
                 throw new IllegalArgumentException("Registered crafting recipes only accept item inputs");
             }
             for (long remaining = input.amount(); remaining > 0; remaining--) {
                 boolean matched = false;
-                for (int slot = 0; slot < ingredients.size(); slot++) {
-                    if (!usedSlots[slot] && ingredients.get(slot).test(itemKey.toStack())) {
+                var ingredientsList = ListTraversal.randomAccess(ingredients);
+                Object[] ingredientsElements = ListTraversal.elements(ingredientsList);
+                int ingredientsSize = ingredientsList.size();
+                for (int slot = 0; slot < ingredientsSize; slot++) {
+                    if (!usedSlots[slot] && ListTraversal.get(ingredientsList, ingredientsElements, slot).test(itemKey.toStack())) {
                         usedSlots[slot] = true;
                         matched = true;
                         break;
@@ -127,20 +136,29 @@ public final class AE2CpiNetwork {
     }
 
     static List<GenericStack> collectMissingInputs(CraftingTermMenu menu, List<Ingredient> ingredients) {
-        var missing = new LinkedHashMap<AEItemKey, Long>();
+        var missing = new Object2LongLinkedOpenHashMap<AEItemKey>();
         var matrix = menu.getCraftingMatrix();
-        for (int i = 0; i < matrix.size(); i++) {
-            var ingredient = ingredients.get(i);
+        int matrixSize = matrix.size();
+        var ingredientsList2 = ListTraversal.randomAccess(ingredients);
+        Object[] ingredientsElements2 = ListTraversal.elements(ingredientsList2);
+        for (int i = 0; i < matrixSize; i++) {
+            var ingredient = ListTraversal.get(ingredientsList2, ingredientsElements2, i);
             if (ingredient.isEmpty() || ingredient.test(matrix.getStackInSlot(i))) {
                 continue;
             }
             var template = ingredient.getItems()[0];
             var key = AEItemKey.of(template);
             if (key != null) {
-                missing.merge(key, 1L, Math::addExact);
+                long previous = missing.addTo(key, 1L);
+                Math.addExact(previous, 1L);
             }
         }
-        return missing.entrySet().stream().map(entry -> new GenericStack(entry.getKey(), entry.getValue())).toList();
+        var result = new ObjectArrayList<GenericStack>(missing.size());
+        for (var entryIterator = Object2LongMaps.fastIterator(missing); entryIterator.hasNext(); ) {
+            var entry = entryIterator.next();
+            result.add(new GenericStack(entry.getKey(), entry.getLongValue()));
+        }
+        return List.copyOf(result);
     }
 
     private static NonNullList<Ingredient> getDesiredIngredients(CraftingTermMenu menu,
@@ -153,8 +171,11 @@ public final class AE2CpiNetwork {
         }
 
         var ingredients = NonNullList.withSize(FillTemporaryPseudoCraftingPayload.CRAFTING_GRID_SIZE, Ingredient.EMPTY);
-        for (int i = 0; i < ingredients.size(); i++) {
-            var template = payload.ingredientTemplates().get(i);
+        int ingredientsSize2 = ingredients.size();
+        var ingredientTemplatesList = ListTraversal.randomAccess(payload.ingredientTemplates());
+        Object[] ingredientTemplatesElements = ListTraversal.elements(ingredientTemplatesList);
+        for (int i = 0; i < ingredientsSize2; i++) {
+            var template = ListTraversal.get(ingredientTemplatesList, ingredientTemplatesElements, i);
             if (!template.isEmpty()) {
                 ingredients.set(i, Ingredient.of(template));
             }

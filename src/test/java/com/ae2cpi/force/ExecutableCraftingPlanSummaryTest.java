@@ -5,9 +5,12 @@ import appeng.api.networking.crafting.ICraftingPlan;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
 import appeng.api.stacks.KeyCounter;
+import appeng.menu.me.crafting.CraftingPlanSummaryEntry;
+import com.ae2cpi.util.ListTraversal;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
+import java.util.NoSuchElementException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -23,14 +26,31 @@ final class ExecutableCraftingPlanSummaryTest {
         var plan = plan(output, new KeyCounter(), new KeyCounter(), missing);
 
         var summary = ExecutableCraftingPlanSummary.create(plan);
-        var entry = summary.getEntries().stream()
-            .filter(value -> value.getWhat() == missingKey)
-            .findFirst()
-            .orElseThrow();
+        CraftingPlanSummaryEntry entry = null;
+        var valueList = ListTraversal.randomAccess(summary.getEntries());
+        Object[] valueElements = ListTraversal.elements(valueList);
+        for (int valueIndex = 0, valueCount = valueList.size(); valueIndex < valueCount; valueIndex++) {
+            var value = ListTraversal.get(valueList, valueElements, valueIndex);
+            if (value.getWhat() == missingKey) {
+                entry = value;
+                break;
+            }
+        }
+        if (entry == null) throw new NoSuchElementException();
 
         assertEquals(1, entry.getMissingAmount());
         assertEquals(0, entry.getStoredAmount());
-        assertTrue(summary.getEntries().stream().anyMatch(value -> value.getMissingAmount() > 0));
+        boolean hasMissing = false;
+        var valueList2 = ListTraversal.randomAccess(summary.getEntries());
+        Object[] valueElements2 = ListTraversal.elements(valueList2);
+        for (int valueIndex2 = 0, valueCount2 = valueList2.size(); valueIndex2 < valueCount2; valueIndex2++) {
+            var value = ListTraversal.get(valueList2, valueElements2, valueIndex2);
+            if (value.getMissingAmount() > 0) {
+                hasMissing = true;
+                break;
+            }
+        }
+        assertTrue(hasMissing);
     }
 
     private static ICraftingPlan plan(AEKey output, KeyCounter used, KeyCounter emitted, KeyCounter missing) {

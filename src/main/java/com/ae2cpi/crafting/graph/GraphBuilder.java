@@ -1,18 +1,22 @@
 package com.ae2cpi.crafting.graph;
 
 import appeng.api.crafting.IPatternDetails;
-import appeng.api.storage.AEKeyFilter;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
+import appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern;
+import appeng.crafting.pattern.AECraftingPattern;
 import com.ae2cpi.crafting.ImprovedCraftingCalculation;
 import com.ae2cpi.crafting.KeyAmounts;
+import com.ae2cpi.util.ListTraversal;
+import com.google.common.math.LongMath;
+import it.unimi.dsi.fastutil.objects.Object2DoubleOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2LongLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Object2LongMaps;
+import it.unimi.dsi.fastutil.objects.Object2ObjectMap;
+import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
-
 import java.util.List;
 import java.util.Map;
-import it.unimi.dsi.fastutil.objects.Object2DoubleOpenHashMap;
-import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import java.util.Set;
 
 public class GraphBuilder {
@@ -30,7 +34,10 @@ public class GraphBuilder {
     private static long getRequestedOutputAmount(AEKey what, IPatternDetails pattern) {
         var outputs = pattern.getOutputs();
         long requestedOutputAmount = 0;
-        for (var output : outputs) {
+        var outputList = ListTraversal.randomAccess(outputs);
+        Object[] outputElements = ListTraversal.elements(outputList);
+        for (int outputIndex = 0, outputCount = outputList.size(); outputIndex < outputCount; outputIndex++) {
+            var output = ListTraversal.get(outputList, outputElements, outputIndex);
             if (output.amount() <= 0) {
                 throw invalidPattern("empty pattern output");
             }
@@ -46,9 +53,9 @@ public class GraphBuilder {
 
     /**
      * For each key reachable from the output, the pattern needing the least of the scarce keys per item it makes. On a
-     * tie, the one of highest priority. Patterns with dynamic inputs are validated by a fresh legacy attempt.
+     * tie, the one of highest priority. Dynamic inputs are resolved in their local compatibility transaction.
      */
-    public Map<AEKey, IPatternDetails> choosePatterns(AEKey output, Object2DoubleOpenHashMap<AEKey> scarcity)
+    public Object2ObjectMap<AEKey, IPatternDetails> choosePatterns(AEKey output, Object2DoubleOpenHashMap<AEKey> scarcity)
         throws InterruptedException {
         var chosen = new Object2ObjectOpenHashMap<AEKey, IPatternDetails>();
         price(output, scarcity, new Object2DoubleOpenHashMap<>(), chosen);
@@ -72,8 +79,11 @@ public class GraphBuilder {
         var primary = patterns.isEmpty() ? null : patterns.getFirst();
         IPatternDetails bestPattern = primary;
         double best = Double.POSITIVE_INFINITY;
-        for (int patternIndex = 0, patternCount = patterns.size(); patternIndex < patternCount; patternIndex++) {
-            var pattern = patterns.get(patternIndex);
+        var patternsList = ListTraversal.randomAccess(patterns);
+        Object[] patternsElements = ListTraversal.elements(patternsList);
+        int patternsSize = patternsList.size();
+        for (int patternIndex = 0, patternCount = patternsSize; patternIndex < patternCount; patternIndex++) {
+            var pattern = ListTraversal.get(patternsList, patternsElements, patternIndex);
             long made = getRequestedOutputAmount(what, pattern);
             if (made <= 0) continue;
             double cost = 0;
@@ -99,17 +109,17 @@ public class GraphBuilder {
 
     private boolean isNativePattern(IPatternDetails pattern, boolean pseudo) {
         if (pseudo) return true;
-        if (pattern instanceof appeng.crafting.pattern.AECraftingPattern assembler
+        if (pattern instanceof AECraftingPattern assembler
             && (assembler.canSubstitute() || assembler.canSubstituteFluids())) return false;
         if (!calc.hasFixedAssemblerResult(pattern)) return false;
-        if (pattern.getOutputs().size() != 1) return false;
         for (var input : pattern.getInputs()) {
             var possible = input.getPossibleInputs();
             if (possible.length != 1 || possible[0].amount() <= 0 || input.getMultiplier() <= 0
-                || (!(pattern instanceof appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern)
+                || (!(pattern instanceof IMolecularAssemblerSupportedPattern)
                     && input.getRemainingKey(possible[0].what()) != null)) {
                 return false;
             }
+            if (calc.findFuzzyInputProducer(input) != null) return false;
         }
         return true;
     }
@@ -171,9 +181,6 @@ public class GraphBuilder {
             this.patternLookupNanos += System.nanoTime() - patternStart;
         }
         if (patterns.isEmpty()) {
-            if (!root && calc.getFuzzyCraftable(what, AEKeyFilter.none()) != null) {
-                graph.requireLegacyFallback();
-            }
             if (root) {
                 var nodeKey = new CraftingGraph.NodeKey(what, null);
                 var leaf = new CraftingGraphNode(what, null, List.of(), 1, false, true);
@@ -183,15 +190,26 @@ public class GraphBuilder {
             }
             return null;
         }
-        boolean localUnit = false;
+        boolean localUnit = patterns.size() > 1;
+        boolean recursiveAlternatives = false;
         if (patterns.size() > 1) {
             graph.markAlternatives();
             // Recursive producers with different fuels can each cover a share of the request.
-            localUnit = patterns.stream().flatMap(p -> java.util.Arrays.stream(p.getInputs()))
-                .flatMap(input -> java.util.Arrays.stream(input.getPossibleInputs()))
-                .anyMatch(stack -> stack.what().equals(what));
+            var patternList = ListTraversal.randomAccess(patterns);
+            Object[] patternElements = ListTraversal.elements(patternList);
+            recursive:
+            for (int patternIndex2 = 0, patternCount2 = patternList.size(); patternIndex2 < patternCount2; patternIndex2++) {
+                var pattern = ListTraversal.get(patternList, patternElements, patternIndex2);
+                for (var input : pattern.getInputs()) {
+                    for (var stack : input.getPossibleInputs())
+                        if (stack.what().equals(what)) {
+                            recursiveAlternatives = true;
+                            break recursive;
+                        }
+                }
+            }
         }
-        String localReason = localUnit ? "recursive-alternatives" : null;
+        String localReason = recursiveAlternatives ? "recursive-alternatives" : localUnit ? "pattern-alternatives" : null;
 
         var primaryPattern = patterns.getFirst();
         var nodeKey = new CraftingGraph.NodeKey(what, primaryPattern);
@@ -214,30 +232,34 @@ public class GraphBuilder {
             localUnit = true;
             localReason = "unsupported-pattern-semantics";
         }
-        if (localUnit || pseudo) {
-            graph.requireLegacyFallback();
-        }
         var node = new CraftingGraphNode(what, primaryPattern, patterns, primaryPattern.getOutputs(), outputAmount,
             localUnit, false, localReason);
         graph.putNode(nodeKey, node);
         this.nodeCount++;
 
-        if (localUnit || pseudo) {
-            return node;
-        }
-
         requestStack.add(what);
         calc.handlePausing();
 
         var graphInputs = new Object2LongLinkedOpenHashMap<AEKey>();
-        for (var input : primaryPattern.getInputs()) {
-            // Native patterns have exactly one positive template per slot.
-            var stack = input.getPossibleInputs()[0];
-            var key = stack.what();
-            long amount = KeyAmounts.multiply(key, stack.amount(), input.getMultiplier());
-            KeyAmounts.addTo(graphInputs, key, amount);
+        var candidateList = ListTraversal.randomAccess(localUnit ? patterns : List.of(primaryPattern));
+        Object[] candidateElements = ListTraversal.elements(candidateList);
+        for (int candidateIndex = 0, candidateCount = candidateList.size(); candidateIndex < candidateCount; candidateIndex++) {
+            var candidate = ListTraversal.get(candidateList, candidateElements, candidateIndex);
+            for (var input : candidate.getInputs()) {
+                for (var stack : input.getPossibleInputs()) {
+                    var key = stack.what();
+                    long amount = KeyAmounts.multiply(key, stack.amount(), input.getMultiplier());
+                    if (localUnit) graphInputs.put(key, Math.max(graphInputs.getLong(key), amount));
+                    else KeyAmounts.addTo(graphInputs, key, amount);
+                }
+                if (localUnit) {
+                    var fuzzy = calc.findFuzzyInputProducer(input);
+                    if (fuzzy != null) graphInputs.put(fuzzy, Math.max(graphInputs.getLong(fuzzy),
+                        KeyAmounts.multiply(fuzzy, input.getPossibleInputs()[0].amount(), input.getMultiplier())));
+                }
+            }
         }
-        for (var graphInput : graphInputs.object2LongEntrySet()) {
+        for (var graphInput : Object2LongMaps.fastIterable(graphInputs)) {
             var inputKey = graphInput.getKey();
             long inputAmount = graphInput.getLongValue();
 
@@ -245,6 +267,33 @@ public class GraphBuilder {
 
             var edge = new CraftingGraphEdge(inputKey, inputAmount, childNode,
                 pseudo);
+            boolean fixedFlow = calc.hasFixedFlow(primaryPattern);
+            if (fixedFlow) {
+                long nativeAmount = 0;
+                for (var input : primaryPattern.getInputs()) {
+                    var first = input.getPossibleInputs()[0];
+                    if (inputKey.equals(first.what())) nativeAmount = KeyAmounts.add(inputKey, nativeAmount,
+                        KeyAmounts.multiply(inputKey, first.amount(), input.getMultiplier()));
+                }
+                edge.setNativeAmountPerCraft(nativeAmount);
+            }
+            if (fixedFlow && !inputKey.equals(what)) {
+                long returned = 0;
+                var outputList2 = ListTraversal.randomAccess(primaryPattern.getOutputs());
+                Object[] outputElements2 = ListTraversal.elements(outputList2);
+                for (int outputIndex2 = 0, outputCount2 = outputList2.size(); outputIndex2 < outputCount2; outputIndex2++) {
+                    var output = ListTraversal.get(outputList2, outputElements2, outputIndex2);
+                    if (inputKey.equals(output.what()))
+                        returned = KeyAmounts.add(inputKey, returned, output.amount());
+                }
+                long unit = 0;
+                for (var input : primaryPattern.getInputs()) {
+                    var first = input.getPossibleInputs()[0];
+                    if (first.what().equals(inputKey)) unit = unit == 0 ? first.amount()
+                        : LongMath.gcd(unit, first.amount());
+                }
+                edge.setReturnedPerCraft(returned, Math.max(1, unit));
+            }
             node.addInput(edge);
 
             if (childNode != null) {

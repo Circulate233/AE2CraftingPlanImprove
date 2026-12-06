@@ -1,6 +1,7 @@
 package com.ae2cpi.gametest;
 
 import appeng.api.config.Actionable;
+import appeng.api.crafting.IPatternDetails;
 import appeng.api.crafting.PatternDetailsHelper;
 import appeng.api.networking.crafting.CalculationStrategy;
 import appeng.api.networking.crafting.ICraftingPlan;
@@ -17,18 +18,23 @@ import appeng.server.testplots.TestPlotCollection;
 import appeng.server.testplots.TestPlotGenerator;
 import appeng.server.testworld.PlotBuilder;
 import appeng.server.testworld.PlotTestHelper;
-import com.ae2cpi.AE2CraftingPlanImprove;
 import com.ae2cpi.AE2CPIItems;
+import com.ae2cpi.AE2CraftingPlanImprove;
 import com.ae2cpi.crafting.CraftingPlan;
 import com.ae2cpi.crafting.ExecutingCraftingJobExtension;
 import com.ae2cpi.crafting.ExecutingCraftingJobNbt;
 import com.ae2cpi.crafting.ExecutingCraftingTaskExtension;
+import com.ae2cpi.crafting.KeyCounterOps;
 import com.ae2cpi.force.ForceCraftingCpuCluster;
 import com.ae2cpi.force.ForceCraftingService;
 import com.ae2cpi.mixins.force.CraftingCpuLogicAccessor;
 import com.ae2cpi.mixins.force.CraftingServiceAccessor;
 import com.ae2cpi.mixins.force.ExecutingCraftingJobAccessor;
 import com.ae2cpi.upgrade.PatternProviderUpgradeHost;
+import com.ae2cpi.util.ListTraversal;
+import com.ae2cpi.util.MapTraversal;
+import it.unimi.dsi.fastutil.objects.Object2LongMaps;
+import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.gametest.framework.GameTest;
@@ -170,7 +176,9 @@ public final class CraftingCpuRuntimeTests {
             helper.check(plan.missingItems().isEmpty(), "encoded stick recipe reported missing inputs");
             helper.check(plan.usedItems().get(AEItemKey.of(Items.OAK_PLANKS)) == 20,
                 "assembler did not account for two planks per craft");
-            helper.check(plan.patternTimes().values().stream().mapToLong(Long::longValue).sum() == 10,
+            long totalCrafts = 0;
+            for (long crafts : plan.patternTimes().values()) totalCrafts += crafts;
+            helper.check(totalCrafts == 10,
                 "assembler plan has the wrong batch count");
         }).thenSucceed();
     }
@@ -248,19 +256,27 @@ public final class CraftingCpuRuntimeTests {
         int dispatched = 0;
         while (logic.hasJob() && dispatched < 32) {
             var extension = (ExecutingCraftingJobExtension) ((CraftingCpuLogicAccessor) logic).ae2cpi$getJob();
-            var before = new java.util.HashMap<appeng.api.crafting.IPatternDetails, Long>();
-            extension.ae2cpi$tasks().forEach((pattern, progress) -> before.put(pattern,
-                ((ExecutingCraftingTaskExtension) progress).ae2cpi$getValue()));
+            var before = new Object2LongOpenHashMap<IPatternDetails>();
+            for (var iterator = MapTraversal.fastIterator(extension.ae2cpi$tasks()); iterator.hasNext(); ) {
+                var entry = iterator.next();
+                before.put(entry.getKey(), ((ExecutingCraftingTaskExtension) entry.getValue()).ae2cpi$getValue());
+            }
             int pushed = logic.executeCrafting(1, (CraftingService) grid.getCraftingService(), grid.getEnergyService(), helper.getLevel());
             helper.check(pushed == 1, "conversion witness stalled after " + dispatched + " accepted pushes");
             dispatched++;
             var taskView = extension.ae2cpi$tasks();
-            for (var entry : before.entrySet()) {
+            for (var entryIterator4 = Object2LongMaps.fastIterator(before); entryIterator4.hasNext(); ) {
+                var entry = entryIterator4.next();
                 var task = (ExecutingCraftingTaskExtension) taskView.get(entry.getKey());
                 long remaining = task == null ? 0 : task.ae2cpi$getValue();
-                if (remaining < entry.getValue()) for (var output : entry.getKey().getOutputs()) {
-                    helper.check(logic.insert(output.what(), output.amount(), Actionable.MODULATE) == output.amount(),
-                        "conversion output was not accepted by the CPU");
+                if (remaining < entry.getLongValue()) {
+                    var outputList = ListTraversal.randomAccess(entry.getKey().getOutputs());
+                    Object[] outputElements = ListTraversal.elements(outputList);
+                    for (int outputIndex = 0, outputCount = outputList.size(); outputIndex < outputCount; outputIndex++) {
+                        var output = ListTraversal.get(outputList, outputElements, outputIndex);
+                        helper.check(logic.insert(output.what(), output.amount(), Actionable.MODULATE) == output.amount(),
+                            "conversion output was not accepted by the CPU");
+                    }
                 }
             }
             chest.clearContent();
@@ -440,7 +456,8 @@ public final class CraftingCpuRuntimeTests {
               .thenExecute(() -> {
                   var plan = request.plan();
                   var missing = new StringBuilder();
-                  for (var entry : plan.missingItems()) {
+                  for (var entryIterator = KeyCounterOps.fastIterator(plan.missingItems()); entryIterator.hasNext(); ) {
+                      var entry = entryIterator.next();
                       missing.append(entry.getKey()).append('=').append(entry.getLongValue()).append(' ');
                   }
                   helper.check(plan.missingItems().get(AEItemKey.of(Items.DIRT)) == 1,
@@ -463,7 +480,8 @@ public final class CraftingCpuRuntimeTests {
               .thenExecute(() -> {
                   var plan = second.plan();
                   var missing = new StringBuilder();
-                  for (var entry : plan.missingItems()) {
+                  for (var entryIterator2 = KeyCounterOps.fastIterator(plan.missingItems()); entryIterator2.hasNext(); ) {
+                      var entry = entryIterator2.next();
                       missing.append(entry.getKey()).append('=').append(entry.getLongValue()).append(' ');
                   }
                   helper.check(plan.missingItems().get(AEItemKey.of(drive)) == 1,
@@ -481,7 +499,8 @@ public final class CraftingCpuRuntimeTests {
               .thenExecute(() -> {
                   var plan = request.plan();
                   var missing = new StringBuilder();
-                  for (var entry : plan.missingItems()) {
+                  for (var entryIterator3 = KeyCounterOps.fastIterator(plan.missingItems()); entryIterator3.hasNext(); ) {
+                      var entry = entryIterator3.next();
                       missing.append(entry.getKey()).append('=').append(entry.getLongValue()).append(' ');
                   }
                   helper.check(plan.missingItems().get(AEItemKey.of(drive)) == 1,
