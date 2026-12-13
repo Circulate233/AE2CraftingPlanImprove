@@ -268,6 +268,20 @@ public abstract class CraftingSimulationState implements ICraftingSimulationStat
         KeyAmounts.addExact(this.crafts, details, crafts);
     }
 
+    public void prepareCraftingCapacity(int expected) {
+        this.crafts.ensureCapacity(expected);
+    }
+
+    public void applyIndexedResult(AEKey key, long initial, long remaining, long required) {
+        cacheFuzzy(key);
+        if (remaining < 0 || required < 0 || required > initial
+            || boundaryItems.get(key) != 0 || modifiableCache.get(key) != initial)
+            throw new IllegalStateException("Indexed inventory does not match its source");
+        // Intermediate items produced and fully consumed inside the numeric ledger need no variant-map entry.
+        if (remaining != initial) modifiableCache.set(key, remaining);
+        updateRequiredExtract(key, KeyAmounts.add(key, unmodifiedCache.get(key) - initial, required));
+    }
+
     public long getOriginalAmount(AEKey what) {
         cacheFuzzy(what);
         return this.unmodifiedCache.get(what);

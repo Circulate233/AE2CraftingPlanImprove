@@ -161,7 +161,7 @@ public final class CraftingPlan implements ICraftingPlan, TemporaryProviderPlan 
     }
 
     void recordDispatchOrder(List<CraftingDispatchOrder.Batch> order) {
-        this.dispatchOrder = List.copyOf(order);
+        this.dispatchOrder = order instanceof CraftingExecutionCache.EncodedOrder ? order : List.copyOf(order);
         this.dispatchExtra = new KeyCounter();
     }
 

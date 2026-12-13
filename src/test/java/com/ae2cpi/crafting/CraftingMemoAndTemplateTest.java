@@ -35,6 +35,7 @@ final class CraftingMemoAndTemplateTest {
 
     private static ImprovedCraftingCalculation.CalculationMarker emptyCalculationMarker() {
         return new ImprovedCraftingCalculation.CalculationMarker(
+            null,
             new KeyCounter(), new KeyCounter(), Set.of(), Set.of(), Set.of(),
             Set.of(), new KeyCounter(), new Reference2LongOpenHashMap<>(),
             0, null, 0, 0, false, false);

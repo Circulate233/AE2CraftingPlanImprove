@@ -21,6 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -40,6 +42,25 @@ final class CraftingComponentReplayTest {
     private static CraftingPlan plan(AEKey output, long amount, KeyCounter used, Object2LongOpenHashMap<IPatternDetails> counts) {
         return new CraftingPlan(new GenericStack(output, amount), 0, false, false, used,
             new KeyCounter(), new KeyCounter(), 0, counts, null, List.of(), null, new CraftingAttemptMetrics());
+    }
+
+    @Test
+    void sharedStructureIsRecheckedAfterAnInputChange() {
+        var raw = key();
+        var output = key();
+        var inputs = List.of(new GenericStack(raw, 2));
+        var outputs = List.of(new GenericStack(output, 1));
+        var recipe = fixed(inputs, outputs);
+        var cache = new CraftingPatternStructure.Cache();
+        assertNull(cache.get(pattern(inputs, outputs)));
+        var initial = cache.get(recipe);
+        assertNotNull(initial);
+        assertSame(initial, cache.get(recipe));
+        when(recipe.getInputs()[0].getMultiplier()).thenReturn(3L);
+        var updated = cache.get(recipe);
+        assertEquals(6, updated.inputs.get(raw));
+        assertEquals(-6, updated.delta.getLong(raw));
+        assertEquals(2, initial.inputs.get(raw));
     }
 
     @Test
@@ -125,6 +146,9 @@ final class CraftingComponentReplayTest {
             var same = plan(output, crafts, used, counts);
             assertTrue(cache.apply(same, calc));
             assertNotNull(same.requiredItems());
+            assertEquals(plan.dispatchOrder(), same.dispatchOrder());
+            assertThrows(UnsupportedOperationException.class, () -> same.dispatchOrder().clear());
+            assertThrows(UnsupportedOperationException.class, () -> same.dispatchOrder().getFirst().steps().clear());
             var insufficient = plan(output, crafts, new KeyCounter(), counts);
             assertFalse(cache.apply(insufficient, calc));
             var repaired = cache.repair(insufficient, calc);

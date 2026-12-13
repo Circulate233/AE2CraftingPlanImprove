@@ -15,11 +15,13 @@ For the vast majority of cases, the calculation will always be completed within 
 
 This project is based on [AppliedEnergistics/Applied-Energistics-2](https://github.com/AppliedEnergistics/Applied-Energistics-2).
 
-The improved planner comes from [Applied-Energistics-2-Supergiant](https://github.com/FormlessDragon/Applied-Energistics-2-Supergiant).
+The improved planner comes from [Applied-Energistics-2-Supergiant](https://github.com/FormlessDragon/Applied-Energistics-2-Supergiant). Version 1.2.0 incorporates planner changes through [v1.1.7](https://github.com/FormlessDragon/Applied-Energistics-2-Supergiant/commit/da78ceb8b993a51855c31765557443a1f80032c2).
 
 ## Features
 
 * Improved crafting planner based on the upstream graph/SCC calculation branch.
+* Reusable indexed graphs for acyclic recipes with a single producer and exact inputs.
+* Shared assembler input accounting and fallback to alternative recipes when a producer becomes unavailable.
 * Support for positive-net recursive processing patterns(A -> B,B -> 2A).
 * CPU replay and plan repair for competing finite stock conversions, with a compressed execution order when needed.
 * Batch planning for partially returned catalysts, growing catalysts, reusable containers, and assembler tool lifetimes.

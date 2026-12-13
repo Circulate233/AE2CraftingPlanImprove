@@ -34,14 +34,14 @@ public class GraphExecutor {
         if (planned == null) {
             throw new IllegalStateException("Local crafting unit has no boundary plan for " + node.getWhat());
         }
-        ensureBoundaryCovers(planned, actual, "Local crafting boundary grew for " + node.getWhat());
+        ensureBoundaryCovers(node, planned, actual);
     }
 
-    private static void ensureBoundaryCovers(KeyCounter planned, KeyCounter actual, String message) {
+    private static void ensureBoundaryCovers(CraftingGraphNode node, KeyCounter planned, KeyCounter actual) {
         for (var entryIterator = KeyCounterOps.fastIterator(actual); entryIterator.hasNext(); ) {
             var entry = entryIterator.next();
             if (entry.getLongValue() > planned.get(entry.getKey())) {
-                throw new IllegalStateException(message + ": " + entry.getKey());
+                throw new LocalBoundaryChanged(node, actual);
             }
         }
     }
@@ -127,7 +127,7 @@ public class GraphExecutor {
                 continue;
             }
             if (snapshot != null) snapshot.recordNode(node);
-            if (node.getCraftTimes() == 0 && !hasCycleSeed(node) && (component == null || !component.ring())) continue;
+            if (node.getCraftTimes() == 0 && graph.getLocalUnitPlan(node) == null && !hasCycleSeed(node) && (component == null || !component.ring())) continue;
             if (node.isLocalUnit() && (component == null || component.local())) {
                 applyLocalUnit(node, inv, snapshot);
             } else {
@@ -183,6 +183,16 @@ public class GraphExecutor {
             throw new IllegalStateException("Recursive component has no local plan: " + componentId);
         }
         var component = graph.getTopology().getComponents().get(componentId);
+        if (!discovery.canApplyTo(inv)) {
+            calc.recordLocalReplan();
+            try {
+                var planned = graph.getSccPlan(componentId).boundaryDemands();
+                discovery = calc.previewLocalComponent(component.nodes(), inv);
+                ensureBoundaryCovers(component.nodes().getFirst(), planned, discovery.boundaryDemands());
+            } catch (CraftBranchFailure failure) {
+                throw new IllegalStateException("Local component could not be refreshed", failure);
+            }
+        }
         var topology = graph.getTopology();
         var marker = calc.createCalculationMarker();
         var transaction = new ChildCraftingSimulationState(inv);
@@ -261,12 +271,12 @@ public class GraphExecutor {
     private void applyLocalUnit(CraftingGraphNode node, CraftingSimulationState inv,
                                 @Nullable CraftingGraphDisplaySnapshot.Builder snapshot) throws InterruptedException {
         try {
-            calc.recordLocalReplan();
             var plan = graph.getLocalUnitPlan(node);
             if (plan == null || !plan.canApplyTo(inv) || plan.craftTimes() != node.getCraftTimes()) {
+                calc.recordLocalReplan();
                 // The discovery plan is stale (different demand or the execution inventory no longer satisfies it);
                 // resolve lazily instead of failing on a stale reuse.
-                plan = calc.previewLocalUnit(node.getWhat(), node.getPatternCandidates(), node.getDemandAmount(),
+                plan = calc.previewLocalUnit(node.getWhat(), node.getPatternCandidates(), node.getProductionDemand(),
                     Set.of(node.getWhat()), inv);
             }
             var boundaryDemands = plan.boundaryDemands();

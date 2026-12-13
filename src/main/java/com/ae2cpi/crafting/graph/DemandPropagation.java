@@ -179,12 +179,15 @@ public class DemandPropagation {
                     demand = Math.max(0, demand - available);
                 }
                 times = Math.max(calculation.minimumCrafts(node.getPattern()), divideCeil(demand, node.getOutputPerCraft()));
+                node.setProductionDemand(demand);
                 if (node.isLocalUnit() && demand > 0 && inventory != null) {
                     try {
                         var local = calculation.previewLocalUnit(node.getWhat(), node.getPatternCandidates(), demand,
                             Set.of(node.getWhat()), inventory);
                         graph.setLocalUnitPlan(node, local);
-                        node.setPlannedBoundaryDemands(local.boundaryDemands());
+                        var boundaries = local.boundaryDemands();
+                        node.includePlannedBoundary(boundaries);
+                        node.setPlannedBoundaryDemands(boundaries);
                         times = local.craftTimes();
                     } catch (CraftBranchFailure failure) {
                         throw new IllegalStateException("Cannot plan local crafting node " + node.getWhat(), failure);
@@ -541,7 +544,7 @@ public class DemandPropagation {
                         if (edge.producer() == null || topology.getComponentId(edge.producer()) != component.id())
                             continue;
                         int producer = indexes.getInt(edge.producer());
-                        consumed[producer] = LongMath.saturatedAdd(consumed[producer],
+                        consumed[producer] = KeyAmounts.add(edge.inputKey(), consumed[producer],
                             edge.requiredForCrafts(runs[i]));
                     }
                 }
@@ -549,9 +552,8 @@ public class DemandPropagation {
                 for (int i = 0; i < count; i++) {
                     var node = indexed[i];
                     long needed = node == graph.getRootNode()
-                        ? LongMath.saturatedAdd(node.getDemandAmount(), Math.max(0, consumed[i] - stock[i]))
-                        : Math.max(0, LongMath.saturatedSubtract(
-                        LongMath.saturatedAdd(node.getDemandAmount(), consumed[i]), stock[i]));
+                        ? KeyAmounts.add(node.getWhat(), node.getDemandAmount(), Math.max(0, consumed[i] - stock[i]))
+                        : Math.max(0, KeyAmounts.add(node.getWhat(), node.getDemandAmount(), consumed[i]) - stock[i]);
                     long times = Math.max(calculation.minimumCrafts(node.getPattern()), divideCeil(needed, node.getOutputPerCraft()));
                     if (times > Long.MAX_VALUE / node.getOutputPerCraft()) return false;
                     if (times != runs[i]) {
@@ -570,6 +572,12 @@ public class DemandPropagation {
             return false;
         }
         if (!settled) return false;
+        var root = graph.getRootNode();
+        if (indexes.containsKey(root)) {
+            int index = indexes.getInt(root);
+            // Stored output can start a cycle, but it cannot make a zero-gain or losing batch productive.
+            if (consumed[index] > 0 && consumed[index] >= runs[index] * root.getOutputPerCraft()) return false;
+        }
         var craftTimes = new Reference2LongOpenHashMap<CraftingGraphNode>(count);
         var output = new Reference2LongOpenHashMap<CraftingGraphNode>(count);
         var taken = new Reference2LongOpenHashMap<CraftingGraphNode>(count);

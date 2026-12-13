@@ -2,6 +2,8 @@ package com.ae2cpi.crafting.graph;
 
 import appeng.api.crafting.IPatternDetails;
 import appeng.api.stacks.AEKey;
+import appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern;
+import com.ae2cpi.crafting.ImprovedCraftingCalculation;
 import com.ae2cpi.util.ListTraversal;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
@@ -33,6 +35,10 @@ public class CraftingGraph {
     private CraftingGraphTopology topology;
     private Object2ObjectMap<AEKey, CraftingGraphNode> nodeByWhat;
     private boolean alternatives;
+    private boolean multiplePaths;
+    private boolean compilationChecked;
+    private @Nullable CompiledCraftingGraph compiled;
+    private @Nullable ObjectArrayList<IMolecularAssemblerSupportedPattern> fixedAssemblers;
     private ObjectSet<AEKey> snapshotKeys;
 
     @Nullable
@@ -47,10 +53,44 @@ public class CraftingGraph {
         node.assignOrdinal(nodesInCreationOrder.size());
         nodes.put(key, node);
         nodesInCreationOrder.add(node);
+        if (!node.isLocalUnit() && node.getPattern() instanceof IMolecularAssemblerSupportedPattern assembler) {
+            if (fixedAssemblers == null) fixedAssemblers = new ObjectArrayList<>();
+            fixedAssemblers.add(assembler);
+        }
+        if (node.getPatternCandidates().size() > 1) multiplePaths = true;
+        invalidateTopology();
+    }
+
+    void invalidateTopology() {
+        compilationChecked = false;
+        compiled = null;
         topology = null;
         cyclicKeys.clear();
         nodeByWhat = null;
         snapshotKeys = null;
+    }
+
+    /** A recipe callback can change without a provider revision, invalidating a native node's fixed flow. */
+    public boolean fixedAssemblersStillValid(ImprovedCraftingCalculation calculation) throws InterruptedException {
+        if (fixedAssemblers == null) return true;
+        Object[] patterns = fixedAssemblers.elements();
+        for (int i = 0, size = fixedAssemblers.size(); i < size; i++) {
+            calculation.handlePausing();
+            if (!calculation.hasFixedAssemblerResult((IMolecularAssemblerSupportedPattern) patterns[i])) return false;
+        }
+        return true;
+    }
+
+    public boolean hasMultiplePaths() {
+        return multiplePaths;
+    }
+
+    public @Nullable CompiledCraftingGraph compiled() {
+        if (!compilationChecked) {
+            compiled = CompiledCraftingGraph.compile(this);
+            compilationChecked = true;
+        }
+        return compiled;
     }
 
     public List<CraftingGraphNode> getAllNodes() {
@@ -72,6 +112,7 @@ public class CraftingGraph {
 
     public void setRootNode(CraftingGraphNode rootNode) {
         this.rootNode = rootNode;
+        compilationChecked = false;
     }
 
     public synchronized ObjectSet<AEKey> getSnapshotKeys() {

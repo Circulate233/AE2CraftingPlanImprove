@@ -28,6 +28,7 @@ public class CraftingGraphNode {
     private final List<CraftingGraphNode> readOnlyParents = ObjectLists.unmodifiable(parents);
     private int ordinal = -1;
     private long demandAmount = 0;
+    private long productionDemand;
     private long craftTimes = 0;
     private @Nullable KeyCounter plannedBoundaryDemands;
     private int localComponentId = -1;
@@ -155,6 +156,14 @@ public class CraftingGraphNode {
         this.demandAmount = KeyAmounts.add(what, this.demandAmount, amount);
     }
 
+    public long getProductionDemand() {
+        return productionDemand;
+    }
+
+    void setProductionDemand(long amount) {
+        productionDemand = amount;
+    }
+
     public long getCraftTimes() {
         return craftTimes;
     }
@@ -181,8 +190,18 @@ public class CraftingGraphNode {
         this.plannedBoundaryDemands.addAll(demands);
     }
 
+    /** Keep the largest observed demand for propagation. Only the actual transaction is committed. */
+    public void includePlannedBoundary(KeyCounter demands) {
+        if (plannedBoundaryDemands == null) return;
+        for (var iterator = KeyCounterOps.fastIterator(plannedBoundaryDemands); iterator.hasNext(); ) {
+            var entry = iterator.next();
+            demands.set(entry.getKey(), Math.max(demands.get(entry.getKey()), entry.getLongValue()));
+        }
+    }
+
     public void resetPlanningAmounts() {
         this.demandAmount = 0;
+        this.productionDemand = 0;
         this.craftTimes = 0;
         var edgeList = ListTraversal.randomAccess(inputs);
         Object[] edgeElements = ListTraversal.elements(edgeList);

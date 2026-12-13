@@ -40,6 +40,8 @@ final class CraftingStockConversion {
     private long[] initial;
     private long[] reserves;
     private KeyCounter supplied;
+    private boolean allowPartial;
+    private boolean fullyModeled = true;
 
     private CraftingStockConversion(CraftingPlan original, ImprovedCraftingCalculation calculation) {
         this.original = original;
@@ -47,8 +49,14 @@ final class CraftingStockConversion {
     }
 
     static @Nullable CraftingPlan tryPlan(CraftingPlan plan, ImprovedCraftingCalculation calculation) throws InterruptedException {
+        return tryPlan(plan, calculation, false);
+    }
+
+    static @Nullable CraftingPlan tryPlan(CraftingPlan plan, ImprovedCraftingCalculation calculation,
+                                         boolean allowPartial) throws InterruptedException {
         if (!plan.emittedItems().isEmpty()) return null;
         var search = new CraftingStockConversion(plan, calculation);
+        search.allowPartial = allowPartial;
         try {
             if (!search.prepare()) return null;
         } catch (ArithmeticException overflow) {
@@ -58,8 +66,14 @@ final class CraftingStockConversion {
         return search.search();
     }
 
-    private static @Nullable Recipe readRecipe(IPatternDetails pattern, AEKey target) {
+    private @Nullable Recipe readRecipe(IPatternDetails pattern, AEKey target) {
         if (pattern instanceof IMolecularAssemblerSupportedPattern || PseudoPatternDetails.isPseudo(pattern)) return null;
+        var structure = calculation.patternStructure(pattern);
+        if (structure != null) {
+            if (!structure.nonGrowing || structure.inputs.isEmpty() || structure.produced.isEmpty()
+                || structure.consumes(target)) return null;
+            return new Recipe(pattern, structure.inputs, structure.produced);
+        }
         var inputs = new KeyCounter();
         var outputs = new KeyCounter();
         for (var input : pattern.getInputs()) {
@@ -117,10 +131,14 @@ final class CraftingStockConversion {
                 try {
                     recipe = readRecipe(pattern, target);
                 } catch (ArithmeticException overflow) {
+                    fullyModeled = false;
                     // An unused alternative cannot invalidate a witness made entirely of supported recipes.
                     continue;
                 }
-                if (recipe == null) continue;
+                if (recipe == null) {
+                    fullyModeled = false;
+                    continue;
+                }
                 if (this.recipes.size() == MAX_PATTERNS) return false;
                 for (var input : recipe.inputs.keySet()) {
                     pending.add(input);
@@ -159,6 +177,7 @@ final class CraftingStockConversion {
         var pending = new ArrayDeque<State>();
         var visited = new ObjectOpenHashSet<State>();
         var start = new State(this.initial, new long[this.recipes.size()], null);
+        var best = start;
         pending.add(start);
         visited.add(start);
         int transitions = 0;
@@ -198,11 +217,12 @@ final class CraftingStockConversion {
                         var result = buildPlan(next);
                         if (result != null) return result;
                     }
+                    if (inventory[0] > best.inventory[0]) best = next;
                     pending.addLast(next);
                 }
             }
         }
-        return null;
+        return allowPartial && fullyModeled && best != start ? buildPlan(best) : null;
     }
 
     private boolean coversRequest(long[] inventory) {
@@ -219,7 +239,10 @@ final class CraftingStockConversion {
             Object[] recipesElements2 = ListTraversal.elements(recipesList2);
             for (int i = 0; i < counts.length; i++)
                 if (counts[i] > 0) times.put(ListTraversal.get(recipesList2, recipesElements2, i).pattern, counts[i]);
-            var candidate = this.original.withContents(this.supplied, new KeyCounter(), new KeyCounter(),
+            var missing = new KeyCounter();
+            long shortfall = original.finalOutput().amount() - end.inventory[0];
+            if (shortfall > 0) missing.add(original.finalOutput().what(), shortfall);
+            var candidate = this.original.withContents(this.supplied, new KeyCounter(), missing,
                 times, this.calculation);
             ImprovedCraftingCalculation.validateAmounts(candidate);
             var required = CraftingCpuReplay.requiredStock(candidate, this.calculation);
@@ -248,7 +271,7 @@ final class CraftingStockConversion {
                 if (keep > required.get(ListTraversal.get(keysList2, keysElements2, i)))
                     required.set(ListTraversal.get(keysList2, keysElements2, i), keep);
             }
-            var trimmed = candidate.withContents(required, new KeyCounter(), new KeyCounter(), times, this.calculation);
+            var trimmed = candidate.withContents(required, new KeyCounter(), missing, times, this.calculation);
             trimmed.recordDispatchOrder(candidate.dispatchOrder());
             return CraftingCpuReplay.runs(trimmed, this.calculation) ? trimmed : candidate;
         } catch (ArithmeticException overflow) {

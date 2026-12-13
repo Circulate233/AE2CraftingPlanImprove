@@ -86,6 +86,13 @@ public class CraftingTreeProcess {
      */
     private boolean limitQty;
 
+    static int emptyInputSlot(IPatternDetails pattern) {
+        var inputs = pattern.getInputs();
+        for (int i = 0; i < inputs.length; i++)
+            if (inputs[i].getPossibleInputs().length == 0) return i;
+        return -1;
+    }
+
     public CraftingTreeProcess(ImprovedCraftingCalculation job,
                                IPatternDetails details,
                                CraftingTreeNode craftingTreeNode) {
@@ -301,6 +308,8 @@ public class CraftingTreeProcess {
         for (var input : inputs) {
             var possible = input.getPossibleInputs();
             if (possible.length != 1 || input.getRemainingKey(possible[0].what()) != null) return false;
+            // A local cycle can convert a finite amount of stock even if it cannot meet the full request.
+            if (!job.interceptLocalBoundaryAvailability(possible[0].what())) return false;
         }
         return true;
     }
@@ -599,30 +608,28 @@ public class CraftingTreeProcess {
             var marker = this.job.createCalculationMarker();
             var step = new ChildCraftingSimulationState(inventory);
             try {
-                var result = Objects.requireNonNull(this.assemblerSimulation).select(step, true);
-                if (result == null) throw new CraftBranchFailure(this.parent.getWhat(), requested - done);
-                var acquisitions = new ObjectArrayList<>(result.consumed().keySet());
-                acquisitions.sort(Comparator.comparingInt(key -> this.job.getCraftingFor(key).isEmpty() ? 1 : 0));
-                var keyList = acquisitions;
-                Object[] keyElements = keyList.elements();
-                for (int keyIndex = 0, keyCount = keyList.size(); keyIndex < keyCount; keyIndex++) {
-                    var key = (((AEKey) keyElements[keyIndex]));
-                    if (step.getAvailableAmount(key) >= result.consumed().get(key)) continue;
-                    long amount = this.assemblerSimulation.required(result, key, requested - done);
-                    var node = new CraftingTreeNode(this.job, key, 1, null, -1);
-                    int slot = findSelectedInputSlot(result, key);
-                    if (slot >= 0) node.setRemainderRequestContext(this, slot, true);
-
-                    boolean boundary = this.job.interceptLocalBoundaryAvailability(key);
-                    node.request(step, amount, null);
-                    if (!boundary) step.insert(key, amount, Actionable.MODULATE);
-                }
-                result = this.assemblerSimulation.select(step, false);
-                if (result == null) throw new CraftBranchFailure(this.parent.getWhat(), requested - done);
+                var selected = Objects.requireNonNull(this.assemblerSimulation).select(step, true);
+                if (selected == null) throw this.assemblerSimulation.selectionFailure(this.parent.getWhat(),
+                    requested - done, "select-with-missing");
+                var keys = acquisitionOrder(selected.consumed());
+                acquireInputs(step, keys, selected, null, requested - done, false);
+                var result = this.assemblerSimulation.select(step, false);
+                if (result == null && acquireInputs(step, keys, selected, null, requested - done, true))
+                    result = this.assemblerSimulation.select(step, false);
+                if (result == null) throw this.assemblerSimulation.selectionFailure(this.parent.getWhat(),
+                    requested - done, "select-after-acquiring-inputs");
                 var batch = CraftingAssemblerBatch.plan(this.assemblerSimulation, result, step, requested - done);
                 batch = extendAssemblerLifetime(step, batch, result, requested - done);
                 long times = batch.crafts;
-                if (times <= 0) throw new CraftBranchFailure(this.parent.getWhat(), requested - done);
+                if (times <= 0) {
+                    var stock = new StringBuilder();
+                    KeyCounterOps.forEach(result.consumed(), (key, amount) -> stock.append(key).append(" required=").append(amount)
+                        .append(" available=").append(step.getAvailableAmount(key)).append(';'));
+                    throw CraftBranchFailure.diagnosed(this.parent.getWhat(), requested - done,
+                        "zero assembler batch",
+                        "stage=assembler-batch, crafts=" + times + ", remaining=" + (requested - done)
+                            + ", " + this.assemblerSimulation.describePattern() + ", stock=[" + stock + "]");
+                }
                 batch.apply(step);
                 KeyCounterOps.forEach(batch.consumed, (key, amount) -> step.addStackBytes(key, amount, 1));
                 step.addCrafting(this.details, times);
@@ -637,6 +644,58 @@ public class CraftingTreeProcess {
             }
         }
         return done;
+    }
+
+    private ObjectArrayList<AEKey> acquisitionOrder(KeyCounter inputs) {
+        var keys = new ObjectArrayList<AEKey>(inputs.size());
+        KeyCounterOps.forEach(inputs, (key, amount) -> keys.add(key));
+        keys.sort(Comparator.comparingInt(key -> this.job.getCraftingFor(key).isEmpty() ? 1 : 0));
+        return keys;
+    }
+
+    /**
+     * First let siblings use and return each other's tools. If a later craft consumed a prepared input
+     * and no complete grid remains, keep each replacement outside the inventory until they are all ready.
+     * A replacement can itself consume an earlier input, but each distinct key is set aside at most once.
+     * Both callers discard the child inventory and restore the calculation marker on failure.
+     */
+    private boolean acquireInputs(ChildCraftingSimulationState inventory, ObjectArrayList<AEKey> keys,
+                                  CraftingAssemblerSimulation.Result selected, @Nullable CraftingAssemblerBatch batch,
+                                  long count, boolean replaceConsumed) throws InterruptedException, CraftBranchFailure {
+        Object[] elements = keys.elements();
+        int size = keys.size();
+        int limit = size;
+        long[] held = null;
+        while (limit > 0) {
+            int recheck = 0;
+            for (int i = 0; i < limit; i++) {
+                if (held != null && held[i] != 0) continue;
+                var key = (AEKey) elements[i];
+                long needed = batch == null ? selected.consumed().get(key) : batch.required(key, count);
+                if (inventory.getAvailableAmount(key) >= needed) continue;
+                long amount = batch == null ? Objects.requireNonNull(assemblerSimulation).required(selected, key, count) : needed;
+                var node = new CraftingTreeNode(job, key, 1, null, -1);
+                if (batch == null) {
+                    int slot = findSelectedInputSlot(selected, key);
+                    if (slot >= 0) node.setRemainderRequestContext(this, slot, true);
+                }
+                node.request(inventory, amount, null);
+                // Local boundary requests already insert the reserved amount.
+                if (job.interceptLocalBoundaryAvailability(key)) continue;
+                if (replaceConsumed) {
+                    if (held == null) held = new long[size];
+                    held[i] = amount;
+                    recheck = i;
+                } else {
+                    inventory.insert(key, amount, Actionable.MODULATE);
+                }
+            }
+            limit = recheck;
+        }
+        if (held == null) return false;
+        for (int i = 0; i < held.length; i++)
+            if (held[i] > 0) inventory.insert((AEKey) elements[i], held[i], Actionable.MODULATE);
+        return true;
     }
 
     private int findSelectedInputSlot(CraftingAssemblerSimulation.Result result, AEKey key) {
@@ -686,20 +745,12 @@ public class CraftingTreeProcess {
         var marker = this.job.createCalculationMarker();
         var expanded = new ChildCraftingSimulationState(inventory);
         try {
-            var keys = new ObjectArrayList<>(batch.peak.keySet());
-            keys.sort(Comparator.comparingInt(key -> this.job.getCraftingFor(key).isEmpty() ? 1 : 0));
-            var keyList2 = keys;
-            Object[] keyElements2 = keyList2.elements();
-            for (int keyIndex2 = 0, keyCount2 = keyList2.size(); keyIndex2 < keyCount2; keyIndex2++) {
-                var key = (((AEKey) keyElements2[keyIndex2]));
-                long amount = batch.required(key, repeats);
-                if (expanded.getAvailableAmount(key) >= amount) continue;
-                var node = new CraftingTreeNode(this.job, key, 1, null, -1);
-                boolean boundary = this.job.interceptLocalBoundaryAvailability(key);
-                node.request(expanded, amount, null);
-                if (!boundary) expanded.insert(key, amount, Actionable.MODULATE);
-            }
-            if (batch.repeats(expanded, repeats) == repeats) {
+            var keys = acquisitionOrder(batch.peak);
+            acquireInputs(expanded, keys, first, batch, repeats, false);
+            boolean ready = batch.repeats(expanded, repeats) == repeats;
+            if (!ready && acquireInputs(expanded, keys, first, batch, repeats, true))
+                ready = batch.repeats(expanded, repeats) == repeats;
+            if (ready) {
                 expanded.applyDiff(inventory);
                 return batch.repeated(repeats);
             }

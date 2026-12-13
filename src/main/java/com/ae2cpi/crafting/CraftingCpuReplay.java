@@ -12,6 +12,7 @@ import appeng.crafting.pattern.AECraftingPattern;
 import com.ae2cpi.util.CollectionLoops;
 import com.ae2cpi.util.ListTraversal;
 import com.google.common.math.LongMath;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2LongMaps;
 import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
@@ -417,6 +418,8 @@ final class CraftingCpuReplay {
     private CraftingFlow flow(Task task) {
         if (task.flow != null) return task.flow;
         var p = task.pattern;
+        var structure = calculation.patternStructure(p);
+        if (structure != null) return task.flow = CraftingFlow.of(flowIndex, structure.delta, structure.inputs);
         var delta = new AEKey2LongMap.CheckedOpenHashMap();
         var peak = new KeyCounter();
         for (var input : p.getInputs()) {
@@ -861,16 +864,17 @@ final class CraftingCpuReplay {
         Object[] materials = this.flowIndex.keys.elements();
         long[] held = new long[materialCount];
         for (int i = 0; i < materialCount; i++) held[i] = this.inventory.getLong(materials[i]);
+        var wakeups = new StaticWakeups(materialCount);
+        int remainingTasks = this.indexedTasks.length;
         for (int pass = 0; pass < this.maximumPasses; pass++) {
-            int taskCount = this.tasks.size();
-            if (taskCount == 0) {
+            if (remainingTasks == 0) {
                 storeStaticInventory(materials, held);
                 return true;
             }
             this.passOrder = new ObjectArrayList<>();
-            for (int i = 0; i < taskCount; i++) {
+            for (int i = wakeups.takeAfter(-1); i >= 0; i = wakeups.takeAfter(i)) {
                 this.calculation.handlePausing();
-                var task = (Task) this.taskElements[i];
+                var task = this.indexedTasks[i];
                 if (task.remaining == 0) continue;
                 var unit = task.flow;
                 boolean runnable = true, nonConsuming = true;
@@ -892,8 +896,11 @@ final class CraftingCpuReplay {
                 for (int k = 0; k < unit.keys.length; k++) {
                     var key = (AEKey) materials[unit.keys[k]];
                     held[unit.keys[k]] = KeyAmounts.add(key, held[unit.keys[k]], KeyAmounts.multiply(key, unit.delta[k], crafts));
+                    if (unit.delta[k] != 0) wakeups.changed(unit.keys[k], i);
                 }
                 task.remaining -= crafts;
+                if (task.remaining == 0) remainingTasks--;
+                else wakeups.next(i);
                 this.passOrder.add(task.step(crafts));
             }
             if (this.passOrder.isEmpty()) return false;
@@ -904,13 +911,15 @@ final class CraftingCpuReplay {
                 storeStaticInventory(materials, held);
                 repeatWindow();
                 for (int i = 0; i < materialCount; i++) held[i] = this.inventory.getLong(materials[i]);
+                int remaining = 0;
+                for (var task : this.indexedTasks) if (task.remaining > 0) this.tasks.set(remaining++, task);
+                this.tasks.size(remaining);
+                remainingTasks = remaining;
+                // A window is a compound event. Re-anchor both eligibility and task membership exactly.
+                wakeups.reset();
+            } else {
+                wakeups.advance();
             }
-            int remaining = 0;
-            for (int i = 0; i < taskCount; i++) {
-                var task = (Task) this.taskElements[i];
-                if (task.remaining > 0) this.tasks.set(remaining++, task);
-            }
-            this.tasks.size(remaining);
         }
         return false;
     }
@@ -1548,6 +1557,68 @@ final class CraftingCpuReplay {
                 step = new CraftingDispatchOrder.Step(pattern, crafts);
                 batchSteps.put(crafts, step); }
             return step;
+        }
+    }
+
+    /**
+     * Resource events preserve the original ascending task order and one visit per task in each pass.
+     */
+    private final class StaticWakeups {
+        private final int[][] watchers;
+        private long[] current, following;
+
+        StaticWakeups(int materials) {
+            var lists = new IntArrayList[materials];
+            for (int i = 0; i < indexedTasks.length; i++) {
+                for (int key : indexedTasks[i].flow.keys) {
+                    if (lists[key] == null) lists[key] = new IntArrayList();
+                    lists[key].add(i);
+                }
+            }
+            watchers = new int[materials][];
+            for (int i = 0; i < materials; i++) watchers[i] = lists[i] == null ? new int[0] : lists[i].toIntArray();
+            current = new long[(indexedTasks.length + 63) >>> 6];
+            following = new long[current.length];
+            reset();
+        }
+
+        void reset() {
+            Arrays.fill(current, 0);
+            Arrays.fill(following, 0);
+            for (int i = 0; i < indexedTasks.length; i++)
+                if (indexedTasks[i].remaining > 0) current[i >>> 6] |= 1L << i;
+        }
+
+        int takeAfter(int previous) {
+            int first = previous + 1, word = first >>> 6;
+            if (word >= current.length) return -1;
+            long bits = current[word] & (-1L << first);
+            while (bits == 0) {
+                if (++word == current.length) return -1;
+                bits = current[word];
+            }
+            int id = (word << 6) + Long.numberOfTrailingZeros(bits);
+            current[word] &= ~(1L << id);
+            return id;
+        }
+
+        void changed(int material, int cursor) {
+            for (int task : watchers[material])
+                if (indexedTasks[task].remaining > 0) {
+                    if (task > cursor) current[task >>> 6] |= 1L << task;
+                    else next(task);
+                }
+        }
+
+        void next(int task) {
+            following[task >>> 6] |= 1L << task;
+        }
+
+        void advance() {
+            var old = current;
+            current = following;
+            following = old;
+            Arrays.fill(following, 0);
         }
     }
 }

@@ -67,6 +67,10 @@ public final class LocalComponentPlan {
         return copy(boundaryDemands);
     }
 
+    public boolean canApplyTo(CraftingSimulationState inventory) {
+        return diff.canApplyTo(inventory);
+    }
+
     public void commit(ImprovedCraftingCalculation calculation, CraftingSimulationState inventory) {
         if (committed) throw new IllegalStateException("Local component plan was already committed");
         var previousMarker = calculation.createCalculationMarker();

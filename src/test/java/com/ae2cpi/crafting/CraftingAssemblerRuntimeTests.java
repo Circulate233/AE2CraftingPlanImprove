@@ -108,10 +108,95 @@ public final class CraftingAssemblerRuntimeTests {
         helper.succeed();
     }
 
+    @GameTest(templateNamespace = "ae2cpi", template = "crafting_cpu_runtime", timeoutTicks = 200)
+    public static void rejectedCachedRecipeKeepsOnlyItsUnstockedShareMissing(GameTestHelper helper) throws Exception {
+        var raw = AEItemKey.of(Items.STICK);
+        var part = AEItemKey.of(Items.CARROT);
+        var target = AEItemKey.of(Items.GOLD_INGOT);
+        var recipe = new ToolPattern(Items.STICK, 1) {
+            boolean enabled = true;
+
+            @Override
+            public ItemStack assemble(CraftingInput grid, Level level) {
+                evaluations.incrementAndGet();
+                return enabled ? new ItemStack(Items.CARROT) : ItemStack.EMPTY;
+            }
+
+            @Override
+            public NonNullList<ItemStack> getRemainingItems(CraftingInput grid) {
+                return NonNullList.withSize(grid.size(), ItemStack.EMPTY);
+            }
+        };
+        var root = processing(List.of(new GenericStack(part, 1)), List.of(new GenericStack(target, 1)));
+        var patterns = Map.<AEKey, List<IPatternDetails>>of(target, List.of(root), part, List.of(recipe));
+        var stock = Map.<AEKey, Long>of(part, 1L, raw, 2L);
+        var state = new CraftingServiceExtensionRegistry.State(0, 0);
+        var first = calculation(target, 3, patterns, stock, helper.getLevel(), state);
+        var complete = first.runGraphBasedAttempt(3);
+        helper.assertTrue(complete.missingItems().isEmpty(), "initial recipe should be valid: " + complete.missingItems());
+        helper.assertTrue(state.peekCachedGraph(target) != null, "graph was not cached");
+        recipe.enabled = false;
+        var second = calculation(target, 3, patterns, stock, helper.getLevel(), state);
+        var partial = second.repairPlan(second.runGraphBasedAttempt(3));
+        helper.assertTrue(partial.usedItems().get(part) == 1, "lost partial stock");
+        helper.assertTrue(partial.missingItems().get(part) == 2, "incorrect intermediate shortage");
+        helper.assertTrue(partial.patternTimes().getLong(root) == 3 && partial.patternTimes().getLong(recipe) == 0,
+            "a rejected recipe survived the cache hit");
+        var reason = second.unavailableReason(part);
+        helper.assertTrue(reason != null && reason.getDiagnosticDetails().contains("actualOutput="),
+            "the cached rejection lost its diagnostics");
+        helper.assertTrue(CraftingCpuReplay.runs(partial, second), "partial plan cannot run with supplied inputs");
+        var fallback = processing(List.of(new GenericStack(raw, 1)), List.of(new GenericStack(part, 1)));
+        var alternate = calculation(part, 3, Map.of(part, List.of(recipe, fallback)), stock, helper.getLevel());
+        var plan = alternate.repairPlan(alternate.runGraphBasedAttempt(3));
+        helper.assertTrue(plan.patternTimes().getLong(fallback) == 3 && plan.missingItems().get(raw) == 1,
+            "preferred recipe rejection hid the usable alternative");
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = "ae2cpi", template = "crafting_cpu_runtime", timeoutTicks = 200)
+    public static void sharedGridInputIsReplacedAfterSiblingCraft(GameTestHelper helper) throws Exception {
+        var raw = AEItemKey.of(Items.STICK);
+        var part = AEItemKey.of(Items.PAPER);
+        var sibling = AEItemKey.of(Items.APPLE);
+        var target = AEItemKey.of(Items.CARROT);
+        var first = processing(List.of(new GenericStack(raw, 1)), List.of(new GenericStack(part, 1)));
+        var second = processing(List.of(new GenericStack(part, 1)), List.of(new GenericStack(sibling, 1)));
+        var root = new ToolPattern(Items.PAPER, 2) {
+            @Override
+            public ItemStack assemble(CraftingInput grid, Level level) {
+                return grid.getItem(0).is(Items.PAPER) && grid.getItem(1).is(Items.APPLE)
+                    ? new ItemStack(Items.CARROT) : ItemStack.EMPTY;
+            }
+
+            @Override
+            public NonNullList<ItemStack> getRemainingItems(CraftingInput grid) {
+                return NonNullList.withSize(grid.size(), ItemStack.EMPTY);
+            }
+        };
+        root.getInputs()[1] = processing(List.of(new GenericStack(sibling, 1)), root.getOutputs()).getInputs()[0];
+        for (int stored = 0; stored <= 1; stored++) {
+            var calc = calculation(target, 2, Map.of(target, List.of(root), sibling, List.of(second), part, List.of(first)),
+                Map.of(raw, 3L, part, (long) stored), helper.getLevel());
+            var plan = calc.repairPlan(calc.runCraftAttempt(2, 2));
+            helper.assertTrue(plan.patternTimes().getLong(first) == 4 - stored, "incorrect shared input count: "
+                + plan.patternTimes().getLong(first) + ", stored=" + stored + ", missing=" + plan.missingItems());
+            helper.assertTrue(plan.patternTimes().getLong(second) == 2, "sibling was omitted");
+            helper.assertTrue(plan.missingItems().get(raw) == 1 - stored, "incorrect raw shortage");
+            helper.assertTrue(CraftingCpuReplay.runs(plan, calc), "shared grid plan cannot execute");
+        }
+        helper.succeed();
+    }
+
     private static ImprovedCraftingCalculation calculation(AEKey output, long amount,
             Map<AEKey, List<IPatternDetails>> patterns, Map<AEKey, Long> stock, Level level) {
+        return calculation(output, amount, patterns, stock, level, new CraftingServiceExtensionRegistry.State(0, 0));
+    }
+
+    private static ImprovedCraftingCalculation calculation(AEKey output, long amount,
+            Map<AEKey, List<IPatternDetails>> patterns, Map<AEKey, Long> stock, Level level,
+            CraftingServiceExtensionRegistry.State state) {
         var snapshot = new CraftingPlanningSnapshot(patterns, java.util.Set.of(), Map.of(), Map.of());
-        var state = new CraftingServiceExtensionRegistry.State(0, 0);
         var service = (ICraftingService) java.lang.reflect.Proxy.newProxyInstance(
             CraftingAssemblerRuntimeTests.class.getClassLoader(),
             new Class<?>[]{ICraftingService.class, CraftingServiceIntrospection.class}, (proxy, method, args) -> switch (method.getName()) {
@@ -308,7 +393,7 @@ public final class CraftingAssemblerRuntimeTests {
 
     private static AEItemKey tool(Item item, int damage) {
         var stack = new ItemStack(item);
-        stack.setDamageValue(damage);
+        if (stack.isDamageableItem()) stack.setDamageValue(damage);
         return AEItemKey.of(stack);
     }
 
