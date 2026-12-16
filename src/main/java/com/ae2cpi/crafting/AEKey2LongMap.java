@@ -8,7 +8,7 @@ import it.unimi.dsi.fastutil.HashCommon;
 import java.util.function.ObjLongConsumer;
 
 /** Primitive material accounts shared by plan repair and execution simulation. */
-interface AEKey2LongMap extends Object2LongMap<AEKey> {
+public interface AEKey2LongMap extends Object2LongMap<AEKey> {
     long addTo(AEKey key, long increment);
 
     default void forEachEntry(ObjLongConsumer<? super AEKey> action) {

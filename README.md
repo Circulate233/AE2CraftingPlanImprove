@@ -15,12 +15,14 @@ For the vast majority of cases, the calculation will always be completed within 
 
 This project is based on [AppliedEnergistics/Applied-Energistics-2](https://github.com/AppliedEnergistics/Applied-Energistics-2).
 
-The improved planner comes from [Applied-Energistics-2-Supergiant](https://github.com/FormlessDragon/Applied-Energistics-2-Supergiant). Version 1.2.0 incorporates planner changes through [v1.1.7](https://github.com/FormlessDragon/Applied-Energistics-2-Supergiant/commit/da78ceb8b993a51855c31765557443a1f80032c2).
+The improved planner comes from [Applied-Energistics-2-Supergiant](https://github.com/FormlessDragon/Applied-Energistics-2-Supergiant). Version 1.2.1 incorporates planner changes through [776962212](https://github.com/FormlessDragon/Applied-Energistics-2-Supergiant/commit/7769622128d3843192c869a047d84b37b2d0b4b9).
 
 ## Features
 
 * Improved crafting planner based on the upstream graph/SCC calculation branch.
 * Reusable indexed graphs for acyclic recipes with a single producer and exact inputs.
+* Alternative recipes can free shared stock across multiple branches. Incomplete plans switch only between equally preferred recipes and only when no material shortage increases.
+* Cyclic conversions use external production costs and available surplus when selecting a route.
 * Shared assembler input accounting and fallback to alternative recipes when a producer becomes unavailable.
 * Support for positive-net recursive processing patterns(A -> B,B -> 2A).
 * CPU replay and plan repair for competing finite stock conversions, with a compressed execution order when needed.
@@ -38,3 +40,10 @@ The improved planner comes from [Applied-Energistics-2-Supergiant](https://githu
 * NeoForge 21.1.244
 * Applied Energistics 2 19.2.17 or later in the 19.x series (built against 19.2.20)
 * Java 21
+
+## Planner regression tests
+
+Run `./gradlew test` to check the bundled AE2S TDS snapshot with fresh and reused caches. The test checks
+the requested output, CPU replay, per-material limits and recipe counts against the upstream reference.
+The dataset intentionally lacks some materials. To verify the exported execution order independently, run
+`python src/test/python/verify_snapshot_plan.py build/reports/plan-snapshot/result.json`.

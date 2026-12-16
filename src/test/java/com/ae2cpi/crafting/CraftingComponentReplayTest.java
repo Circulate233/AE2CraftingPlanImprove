@@ -45,6 +45,28 @@ final class CraftingComponentReplayTest {
     }
 
     @Test
+    void materialLedgerWidensOnlyWhenNeededAndPreservesCancellation() {
+        var raw = key();
+        var result = key();
+        var counts = new Object2LongOpenHashMap<IPatternDetails>();
+        var inputs = List.of(new GenericStack(raw, Long.MAX_VALUE));
+        var product = new GenericStack(result, 1);
+        counts.put(pattern(inputs, List.of(new GenericStack(raw, Long.MAX_VALUE - 1), product)), 2);
+        var plan = plan(result, 2, new KeyCounter(), counts);
+        assertEquals(2, CraftingCpuReplay.materialDeficits(plan).get(raw));
+        var allowance = new KeyCounter();
+        allowance.add(raw, 2);
+        assertTrue(CraftingCpuReplay.materialDeficits(plan, allowance).isEmpty());
+
+        counts.clear();
+        counts.put(pattern(inputs, List.of(product)), 2);
+        assertThrows(AmountOverflowException.class, () -> CraftingCpuReplay.materialDeficits(plan));
+        plan.usedItems().add(raw, Long.MAX_VALUE);
+        assertEquals(Long.MAX_VALUE, CraftingCpuReplay.materialDeficits(plan).get(raw));
+        assertEquals(Long.MAX_VALUE - 2, CraftingCpuReplay.materialDeficits(plan, allowance).get(raw));
+    }
+
+    @Test
     void sharedStructureIsRecheckedAfterAnInputChange() {
         var raw = key();
         var output = key();

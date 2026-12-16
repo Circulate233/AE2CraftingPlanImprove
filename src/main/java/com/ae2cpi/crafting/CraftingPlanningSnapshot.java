@@ -10,9 +10,11 @@ import appeng.api.storage.AEKeyFilter;
 import com.ae2cpi.crafting.execution.CraftingSupplierLocation;
 import com.ae2cpi.util.ListTraversal;
 import com.ae2cpi.util.MapTraversal;
+import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import it.unimi.dsi.fastutil.objects.ObjectList;
 import it.unimi.dsi.fastutil.objects.ObjectLists;
 import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import net.minecraft.network.chat.Component;
@@ -24,6 +26,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.ToIntFunction;
 
 /**
  * Immutable provider and pattern view rebuilt only when the network provider set changes.
@@ -36,6 +39,7 @@ public final class CraftingPlanningSnapshot {
         Comparator.comparing(group -> group.name().getString().toLowerCase(Locale.ROOT));
 
     private final Map<AEKey, List<IPatternDetails>> patternsByOutput;
+    private final Object2IntOpenHashMap<AEKey> topPriorityCounts = new Object2IntOpenHashMap<>();
     private final Set<AEKey> emittableKeys;
     private final Map<IPatternDetails, List<ICraftingProvider>> providersByPattern;
     private final Map<ICraftingProvider, ProviderInfo> providerInfo;
@@ -45,10 +49,25 @@ public final class CraftingPlanningSnapshot {
                                     Set<AEKey> emittableKeys,
                                     Map<IPatternDetails, List<ICraftingProvider>> providersByPattern,
                                     Map<ICraftingProvider, ProviderInfo> providerInfo) {
+        this(patternsByOutput, emittableKeys, providersByPattern, providerInfo, pattern -> 0);
+    }
+
+    public CraftingPlanningSnapshot(Map<AEKey, List<IPatternDetails>> patternsByOutput,
+                                    Set<AEKey> emittableKeys,
+                                    Map<IPatternDetails, List<ICraftingProvider>> providersByPattern,
+                                    Map<ICraftingProvider, ProviderInfo> providerInfo,
+                                    ToIntFunction<IPatternDetails> priority) {
         var frozenPatterns = new Object2ObjectOpenHashMap<AEKey, List<IPatternDetails>>(patternsByOutput.size());
         for (var entryIterator = MapTraversal.fastIterator(patternsByOutput); entryIterator.hasNext(); ) {
             var entry = entryIterator.next();
-            frozenPatterns.put(entry.getKey(), List.copyOf(entry.getValue()));
+            var patterns = entry.getValue();
+            frozenPatterns.put(entry.getKey(), ObjectList.of(patterns.toArray(IPatternDetails[]::new)));
+            if (patterns.size() > 1) {
+                int top = priority.applyAsInt(patterns.getFirst());
+                int count = 1;
+                while (count < patterns.size() && priority.applyAsInt(patterns.get(count)) == top) count++;
+                topPriorityCounts.put(entry.getKey(), count);
+            }
             craftableKeys.add(entry.getKey(), 1);
         }
         this.patternsByOutput = Map.copyOf(frozenPatterns);
@@ -69,7 +88,17 @@ public final class CraftingPlanningSnapshot {
     }
 
     public List<IPatternDetails> getCraftingFor(AEKey what) {
-        return patternsByOutput.getOrDefault(what, List.of());
+        return patternsByOutput.getOrDefault(what, ObjectList.of());
+    }
+
+    /** Only the registered, highest-priority group may replace an incomplete plan. */
+    public boolean hasTopPriority(AEKey output, IPatternDetails candidate) {
+        var patterns = getCraftingFor(output);
+        int count = patterns.size() <= 1 ? patterns.size() : topPriorityCounts.getInt(output);
+        for (int i = 0; i < count; i++) {
+            if (patterns.get(i) == candidate) return true;
+        }
+        return false;
     }
 
     public boolean canEmitFor(AEKey what) {

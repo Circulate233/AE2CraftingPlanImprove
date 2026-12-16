@@ -110,6 +110,7 @@ public record CraftingGraphDisplaySnapshot(AEKey rootWhat, long requestedAmount,
         private final Reference2ObjectMap<CraftingGraphEdge, EdgeResult> edgeResults =
             new Reference2ObjectOpenHashMap<>();
         private final Reference2IntMap<CraftingGraphNode> componentOrder = new Reference2IntOpenHashMap<>();
+        private long @Nullable [] indexedPlanning;
         private long buildRequestedAmount;
 
         private Builder(CraftingGraph graph) {
@@ -121,6 +122,10 @@ public record CraftingGraphDisplaySnapshot(AEKey rootWhat, long requestedAmount,
             indexes.defaultReturnValue(-1);
             componentOrder.defaultReturnValue(-1);
             collect(root);
+        }
+
+        void recordIndexedPlanning(long[] planning) {
+            indexedPlanning = planning;
         }
 
         void recordNode(CraftingGraphNode node) {
@@ -149,6 +154,7 @@ public record CraftingGraphDisplaySnapshot(AEKey rootWhat, long requestedAmount,
          * demand, without constructing the display source on the calculation thread.
          */
         public void freezePlanningState() {
+            if (indexedPlanning != null) return;
             var nodeList = orderedNodes;
             Object[] nodeElements = nodeList.elements();
             for (int nodeIndex = 0, nodeCount = nodeList.size(); nodeIndex < nodeCount; nodeIndex++) {
@@ -166,6 +172,12 @@ public record CraftingGraphDisplaySnapshot(AEKey rootWhat, long requestedAmount,
 
         void recordLocalDisplay(CraftingGraphNode node, LocalDisplayFragment display) {
             localDisplays.put(node, display);
+        }
+
+        // Every compiled node executes once. The producer covers everything except stock and shortages.
+        void recordIndexedEdge(CraftingGraphEdge edge, long external, long missing) {
+            if (external != 0 || missing != 0)
+                edgeResults.put(edge, EdgeResult.result(edge, 0, 0, external, missing));
         }
 
         void recordEdge(CraftingGraphEdge edge, long needed, long extracted) {
@@ -233,6 +245,10 @@ public record CraftingGraphDisplaySnapshot(AEKey rootWhat, long requestedAmount,
             Object[] nodeElements2 = nodeList2.elements();
             for (int nodeIndex2 = 0, nodeCount2 = nodeList2.size(); nodeIndex2 < nodeCount2; nodeIndex2++) {
                 var node = ((CraftingGraphNode) nodeElements2[nodeIndex2]);
+                var plan = nodePlans.getOrDefault(node, NodePlan.EMPTY);
+                int offset = node.getOrdinal() * 2;
+                long demand = indexedPlanning == null ? plan.demand : indexedPlanning[offset];
+                long times = indexedPlanning == null ? plan.craftTimes : indexedPlanning[offset + 1];
                 var edges = new ObjectArrayList<CraftingGraphDisplaySource.Edge>(node.getInputs().size());
                 var edgeList2 = ListTraversal.randomAccess(node.getInputs());
                 Object[] edgeElements2 = ListTraversal.elements(edgeList2);
@@ -241,15 +257,15 @@ public record CraftingGraphDisplaySnapshot(AEKey rootWhat, long requestedAmount,
                     var result = edgeResults.get(edge);
                     if (result == null) result = EMPTY_EDGE_RESULT;
                     var producer = edge.producer();
+                    long needed = indexedPlanning == null ? result.needed : Math.multiplyExact(edge.amountPerCraft(), times);
+                    long allocated = indexedPlanning == null ? result.allocated : needed - result.external - result.missing;
                     edges.add(new CraftingGraphDisplaySource.Edge(edge.inputKey(), edge.amountPerCraft(),
-                        producer == null ? -1 : indexes.getInt(producer), result.cycleCut, result.needed,
-                        result.allocated, result.external, result.missing, result.seedRequired,
+                        producer == null ? -1 : indexes.getInt(producer), result.cycleCut, needed,
+                        allocated, result.external, result.missing, result.seedRequired,
                         result.seedAllocated, result.seedMissing, result.reserve));
                 }
-                var plan = nodePlans.get(node);
-                if (plan == null) plan = NodePlan.EMPTY;
                 sourceNodes.add(new CraftingGraphDisplaySource.Node(node.getWhat(), node.getPattern(),
-                    node.getOutputPerCraft(), plan.demand, plan.craftTimes, executed.contains(node),
+                    node.getOutputPerCraft(), demand, times, indexedPlanning != null || executed.contains(node),
                     edges, localDisplays.get(node), nodeExternal.getLong(node), nodeMissing.getLong(node),
                     topology.getComponentId(node), componentOrder.getInt(node)));
             }

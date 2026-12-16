@@ -74,13 +74,12 @@ import java.util.function.Supplier;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
 
 /**
- * Opt-in replay of legacy, registry-independent recipe snapshots. No game or old mods are required.
+ * Replay the bundled TDS dataset or an external, registry-independent recipe snapshot. No game or old mods are required.
  * Set PLAN_SNAPSHOT_INPUT and optionally PLAN_SNAPSHOT_OUTPUT, then run:
  * gradlew test --tests com.ae2cpi.crafting.PlanSnapshotDatasetTest --rerun
  * (Use a fresh test invocation after changing input: Gradle does not track environment-only test inputs.)
@@ -130,9 +129,9 @@ final class PlanSnapshotDatasetTest {
         }
     }
 
-    private void loadGameConfiguration(JsonObject report) throws Exception {
+    private void loadGameConfiguration(JsonObject report, boolean bundled) throws Exception {
         var configFile = Path.of(Objects.requireNonNullElse(System.getenv("PLAN_SNAPSHOT_CONFIG"), "run/config/ae2cpi-common.toml"));
-        var config = new TomlParser().parse(Files.readString(configFile));
+        var config = new TomlParser().parse(bundled ? "[crafting]\ngraphOptimizationEnabled = true\n" : Files.readString(configFile));
         config.set("crafting.memoizationCacheSize", cacheSize);
         var field = Config.class.getDeclaredField("SPEC");
         field.setAccessible(true);
@@ -156,8 +155,8 @@ final class PlanSnapshotDatasetTest {
         options.addProperty("javaVersion", System.getProperty("java.version"));
         options.addProperty("javaVm", System.getProperty("java.vm.name"));
         options.addProperty("availableProcessors", Runtime.getRuntime().availableProcessors());
-        var aeConfig = new TomlParser().parse(Files.readString(Path.of("run/config/ae2-common.toml")));
-        gameBudget.budgetMs = aeConfig.getInt("craftingCPU.craftingCalculationTimePerTick");
+        gameBudget.budgetMs = bundled ? 5 : new TomlParser().parse(
+            Files.readString(Path.of("run/config/ae2-common.toml"))).getInt("craftingCPU.craftingCalculationTimePerTick");
         if (gameBudget.budgetMs <= 0) gameBudget.budgetMs = 5;
         gameBudget.interval = Config.CRAFTING_CALCULATION_PAUSING_INTERVAL.get();
         options.addProperty("craftingCalculationTimePerTickMs", gameBudget.budgetMs);
@@ -166,10 +165,17 @@ final class PlanSnapshotDatasetTest {
         report.add("runtimeConfiguration", options);
     }
 
+    private static void writeReport(Path output, JsonObject report) throws IOException {
+        try (var out = Files.newBufferedWriter(output, StandardCharsets.UTF_8)) {
+            JSON.toJson(report, out);
+        }
+    }
+
     @Test
-    void calculateExternalSnapshot() throws Exception {
+    void calculateSnapshot() throws Exception {
         var input = System.getenv("PLAN_SNAPSHOT_INPUT");
-        assumeTrue(input != null && !input.isBlank(), "Set PLAN_SNAPSHOT_INPUT to run a dataset");
+        boolean bundled = input == null || input.isBlank();
+        if (bundled) input = "src/test/resources/com/ae2cpi/crafting/plansnapshot_tds.json";
         var output = Path.of(Objects.requireNonNullElse(System.getenv("PLAN_SNAPSHOT_OUTPUT"),
             "build/reports/plan-snapshot/result.json")).toAbsolutePath();
         reportPath = output;
@@ -180,6 +186,9 @@ final class PlanSnapshotDatasetTest {
         Files.createDirectories(output.getParent());
         var source = Files.readAllBytes(Path.of(input));
         var dataset = JsonParser.parseString(new String(source, StandardCharsets.UTF_8)).getAsJsonObject();
+        var baseline = bundled ? CraftingSnapshotBaseline.reference() : null;
+        if (bundled) assertEquals("16fa2f507a673f0e7a31578a13d0408c627af49f7dff20d07922591ba5d53852",
+            HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(source)), "TDS source changed");
         var root = stack(dataset.getAsJsonObject("root"));
         for (var element : dataset.getAsJsonArray("stock")) {
             var item = stack(element.getAsJsonObject());
@@ -204,7 +213,7 @@ final class PlanSnapshotDatasetTest {
         report.addProperty("stockEntries", dataset.getAsJsonArray("stock").size());
         report.addProperty("patternEntries", patterns.size());
         report.addProperty("uniqueKeys", keys.size());
-        loadGameConfiguration(report);
+        loadGameConfiguration(report, bundled);
         report.addProperty("recursiveReserve", Config.recursiveIngredientReserveAmount());
         report.addProperty("memoizationCacheSize", cacheSize);
         report.addProperty("adapter", "Exact id/meta/parsed-SNBT identity; static inputs/substitutes; returns appended as per-craft outputs; primary-output recipe index; priority descending, snapshot order for ties. No legacy game recipe callbacks.");
@@ -212,8 +221,8 @@ final class PlanSnapshotDatasetTest {
         var timings = new JsonArray();
         report.add("timings", timings);
         System.out.println("SNAPSHOT loaded: " + stock.size() + " stock keys, " + patterns.size() + " patterns, " + keys.size() + " keys");
-        Files.writeString(output, JSON.toJson(report), StandardCharsets.UTF_8);
-        if (Boolean.parseBoolean(System.getenv("PLAN_SNAPSHOT_GRAPH_ONLY"))) {
+        writeReport(output, report);
+        if (!bundled && Boolean.parseBoolean(System.getenv("PLAN_SNAPSHOT_GRAPH_ONLY"))) {
             var calc = calculation(root);
             long start = System.nanoTime();
             var graph = new GraphBuilder(calc).buildGraph(root.what(), root.amount());
@@ -270,13 +279,15 @@ final class PlanSnapshotDatasetTest {
             diagnostic.addProperty("countingNote", "Structural unique keys/patterns, not executed crafts; local graph nodes stop expansion, so their downstream dependencies are absent from the constructed graph. Full closures cross those boundaries, ignore stock availability, and do not execute a plan.");
             report.addProperty("status", "graph_diagnostics_only");
             report.add("graphDiagnostics", diagnostic);
-            Files.writeString(output, JSON.toJson(report), StandardCharsets.UTF_8);
+            writeReport(output, report);
             System.out.println("SNAPSHOT graph-only: nodes=" + graph.getNodeCount() + ", kinds=" + kinds + ", frontier=" + reasons);
             return;
         }
         try {
-            int runs = Integer.parseInt(Objects.requireNonNullElse(System.getenv("PLAN_SNAPSHOT_RUNS"), "2"));
+            int runs = bundled ? 2 : Integer.parseInt(Objects.requireNonNullElse(System.getenv("PLAN_SNAPSHOT_RUNS"), "2"));
             for (int run = 0; run < runs; run++) {
+                // Release the previous certificate before constructing the next plan.
+                report.remove("dispatchOrder");
                 int sample = run;
                 assertTimeoutPreemptively(Duration.ofSeconds(120), () -> {
                     var calc = calculation(root);
@@ -321,8 +332,9 @@ final class PlanSnapshotDatasetTest {
                         timing.addProperty("memoEntriesAtCompletion", memo.size());
                         timings.add(timing);
                         report.addProperty("calculationCompleted", true);
-                        Files.writeString(output, JSON.toJson(report), StandardCharsets.UTF_8);
+                        writeReport(output, report);
                         exportPlan(report, plan, calc);
+                        if (bundled) CraftingSnapshotBaseline.assertNotWorse(plan, this, baseline);
                         var signature = new JsonObject();
                         for (var field : new String[]{"usedItems", "missingItems", "emittedItems", "patterns"})
                             signature.add(field, report.get(field).deepCopy());
@@ -331,7 +343,7 @@ final class PlanSnapshotDatasetTest {
                             report.addProperty("coldWarmPlanIdentical", firstPlan.equals(signature));
                             assertEquals(firstPlan, signature, "Cold and warm recipe counts and material amounts must agree");
                         }
-                        Files.writeString(output, JSON.toJson(report), StandardCharsets.UTF_8);
+                        writeReport(output, report);
                         System.out.println("SNAPSHOT result: calculated=true, stockSufficient=" + plan.missingItems().isEmpty()
                             + ", patterns=" + plan.patternTimes().size() + ", totalMs=" + (repaired - started) / 1e6);
                     } finally {
@@ -346,7 +358,7 @@ final class PlanSnapshotDatasetTest {
             report.addProperty("exception", trace.toString());
             throw failure;
         } finally {
-            Files.writeString(output, JSON.toJson(report), StandardCharsets.UTF_8);
+            writeReport(output, report);
             System.out.println("SNAPSHOT report: " + output);
         }
     }
@@ -454,7 +466,8 @@ final class PlanSnapshotDatasetTest {
         var introspection = (CraftingServiceIntrospection) service;
         when(introspection.ae2cpi$getPlannerState()).thenReturn(state);
         when(introspection.ae2cpi$getPlanningSnapshot()).thenReturn(
-            new CraftingPlanningSnapshot(recipes, Set.of(), Map.of(), Map.of()));
+            new CraftingPlanningSnapshot(recipes, Set.of(), Map.of(), Map.of(),
+                p -> ((DatasetPattern) p).source.get("priority").getAsInt()));
         when(requester.getGridNode()).thenReturn(node);
         when(node.getGrid()).thenReturn(grid);
         when(grid.getStorageService()).thenReturn(storage);
@@ -756,12 +769,16 @@ final class PlanSnapshotDatasetTest {
         return result;
     }
 
-    private GenericStack stack(JsonObject object) throws Exception {
+    AEKey keyFor(JsonObject object) throws Exception {
         String id = object.get("id").getAsString();
         int meta = object.has("meta") ? object.get("meta").getAsInt() : 0;
         var nbt = object.has("nbt") ? TagParser.parseTag(object.get("nbt").getAsString()) : new CompoundTag();
         var identity = new Identity(id, meta, nbt);
-        var key = keys.computeIfAbsent(identity, ignored -> new DatasetKey(identity, object));
+        return keys.computeIfAbsent(identity, ignored -> new DatasetKey(identity, object));
+    }
+
+    private GenericStack stack(JsonObject object) throws Exception {
+        var key = keyFor(object);
         long count = object.get("count").getAsLong();
         if (count <= 0) throw new IllegalArgumentException("Nonpositive amount: " + object);
         return new GenericStack(key, count);

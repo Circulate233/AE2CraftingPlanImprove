@@ -13,6 +13,7 @@ import com.ae2cpi.crafting.CraftingProviderSnapshot;
 import com.ae2cpi.crafting.execution.CraftingSupplierLocator;
 import com.ae2cpi.util.MapTraversal;
 import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -28,6 +29,12 @@ import java.util.Map;
 
 @Mixin(NetworkCraftingProviders.class)
 public abstract class NetworkCraftingProvidersMixin implements CraftingProviderRevision, CraftingProviderSnapshot {
+    @Final
+    @Shadow(remap = false)
+    private Map<IGridNode, ?> craftingProviders;
+    @Final
+    @Shadow(remap = false)
+    private List<?> globalProviders;
     @Final
     @Shadow(remap = false)
     private Map<IPatternDetails, ?> craftingMethods;
@@ -106,8 +113,22 @@ public abstract class NetworkCraftingProvidersMixin implements CraftingProviderR
         for (var output : this.craftableItems.keySet()) {
             patternsByOutput.put(output, List.copyOf(getCraftingFor(output)));
         }
+        // Read the same registered priorities that AE2 sorted by, including duplicate recipes.
+        var priorities = new Reference2IntOpenHashMap<ICraftingProvider>();
+        for (var states : List.of(craftingProviders.values(), globalProviders)) {
+            for (var state : states) {
+                var registered = (CraftingProviderStateAccessor) state;
+                priorities.put(registered.ae2cpi$getProvider(), registered.ae2cpi$getPriority());
+            }
+        }
         this.ae2cpi$planningSnapshot = new CraftingPlanningSnapshot(
-            patternsByOutput, this.emitableItems.keySet(), snapshot, this.ae2cpi$providerInfo);
+            patternsByOutput, this.emitableItems.keySet(), snapshot, this.ae2cpi$providerInfo, pattern -> {
+                int highest = Integer.MIN_VALUE;
+                for (var provider : snapshot.getOrDefault(pattern, List.of())) {
+                    highest = Math.max(highest, priorities.getInt(provider));
+                }
+                return highest;
+            });
         this.ae2cpi$revision = Math.incrementExact(this.ae2cpi$revision);
     }
 

@@ -54,7 +54,8 @@ class CraftingCompiledGraphTest {
             assertNotNull(compiled);
             var parent = new NetworkCraftingSimulationState(stock);
             new DemandPropagation(classic).propagate(reference, new ChildCraftingSimulationState(parent));
-            var attempt = compiled.newAttempt(indexed, new ChildCraftingSimulationState(parent));
+            var attempt = trial % 2 == 0 ? compiled.newAttemptFromSnapshot(indexed, parent)
+                : compiled.newAttempt(indexed, new ChildCraftingSimulationState(parent));
             attempt.propagate();
             var expected = new ChildCraftingSimulationState(parent);
             var actual = new ChildCraftingSimulationState(parent);

@@ -156,7 +156,20 @@ public final class KeyCounterOps {
         }
     }
 
-    static void forEach(KeyCounter counter, ObjLongConsumer<AEKey> action) {
+    @FunctionalInterface
+    interface EntryPredicate {
+        boolean test(AEKey key, long amount);
+    }
+
+    static boolean anyMatch(KeyCounter counter, EntryPredicate predicate) {
+        for (var it = fastIterator(counter); it.hasNext(); ) {
+            var entry = it.next();
+            if (predicate.test(entry.getKey(), entry.getLongValue())) return true;
+        }
+        return false;
+    }
+
+    public static void forEach(KeyCounter counter, ObjLongConsumer<AEKey> action) {
         for (var entryIterator2 = KeyCounterOps.fastIterator(counter); entryIterator2.hasNext(); ) {
             var entry = entryIterator2.next();
             action.accept(entry.getKey(), entry.getLongValue());

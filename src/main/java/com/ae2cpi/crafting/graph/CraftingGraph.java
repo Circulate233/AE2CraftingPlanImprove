@@ -33,7 +33,7 @@ public class CraftingGraph {
         new Reference2ObjectOpenHashMap<>();
     private CraftingGraphNode rootNode;
     private CraftingGraphTopology topology;
-    private Object2ObjectMap<AEKey, CraftingGraphNode> nodeByWhat;
+    private final Object2ObjectMap<AEKey, CraftingGraphNode> nodeByWhat = new Object2ObjectOpenHashMap<>();
     private boolean alternatives;
     private boolean multiplePaths;
     private boolean compilationChecked;
@@ -47,11 +47,9 @@ public class CraftingGraph {
     }
 
     public void putNode(NodeKey key, CraftingGraphNode node) {
-        if (nodes.containsKey(key)) {
-            return;
-        }
+        if (nodes.putIfAbsent(key, node) != null) return;
         node.assignOrdinal(nodesInCreationOrder.size());
-        nodes.put(key, node);
+        nodeByWhat.putIfAbsent(node.getWhat(), node);
         nodesInCreationOrder.add(node);
         if (!node.isLocalUnit() && node.getPattern() instanceof IMolecularAssemblerSupportedPattern assembler) {
             if (fixedAssemblers == null) fixedAssemblers = new ObjectArrayList<>();
@@ -66,7 +64,6 @@ public class CraftingGraph {
         compiled = null;
         topology = null;
         cyclicKeys.clear();
-        nodeByWhat = null;
         snapshotKeys = null;
     }
 
@@ -137,6 +134,10 @@ public class CraftingGraph {
 
     void markAlternatives() {
         alternatives = true;
+    }
+
+    public boolean hasRecursion() {
+        return getTopology().isCondensed();
     }
 
     public boolean hasAlternatives() {
@@ -214,15 +215,6 @@ public class CraftingGraph {
 
     @Nullable
     public CraftingGraphNode getNodeFor(AEKey what) {
-        if (nodeByWhat == null) {
-            nodeByWhat = new Object2ObjectOpenHashMap<>();
-            var nodeList3 = ListTraversal.randomAccess(nodesInCreationOrder);
-            Object[] nodeElements3 = ListTraversal.elements(nodeList3);
-            for (int nodeIndex3 = 0, nodeCount3 = nodeList3.size(); nodeIndex3 < nodeCount3; nodeIndex3++) {
-                var node = ListTraversal.get(nodeList3, nodeElements3, nodeIndex3);
-                nodeByWhat.putIfAbsent(node.getWhat(), node);
-            }
-        }
         return nodeByWhat.get(what);
     }
 

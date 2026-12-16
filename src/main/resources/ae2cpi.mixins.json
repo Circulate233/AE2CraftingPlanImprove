@@ -9,6 +9,7 @@
     "crafting.CraftingServiceIntrospectionMixin",
     "crafting.GridMixin",
     "crafting.CraftingProviderListAccessor",
+    "crafting.CraftingProviderStateAccessor",
     "crafting.NetworkCraftingSimulationStateAccessor",
     "crafting.NetworkCraftingSimulationStateMixin",
     "crafting.NetworkCraftingProvidersMixin",

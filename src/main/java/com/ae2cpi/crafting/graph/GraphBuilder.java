@@ -5,20 +5,21 @@ import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
 import appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern;
 import appeng.crafting.pattern.AECraftingPattern;
+import com.ae2cpi.crafting.CraftingPlan;
 import com.ae2cpi.crafting.ImprovedCraftingCalculation;
 import com.ae2cpi.crafting.KeyAmounts;
 import com.ae2cpi.util.ListTraversal;
 import com.google.common.math.LongMath;
-import it.unimi.dsi.fastutil.objects.Object2DoubleOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Object2DoubleMap;
 import it.unimi.dsi.fastutil.objects.Object2LongLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2LongMaps;
 import it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Object2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2ObjectMap;
-import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
-import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
+import org.jetbrains.annotations.Nullable;
+
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 public class GraphBuilder {
     private final ImprovedCraftingCalculation calc;
@@ -52,60 +53,116 @@ public class GraphBuilder {
         return requestedOutputAmount;
     }
 
-    /**
-     * For each key reachable from the output, the pattern needing the least of the scarce keys per item it makes. On a
-     * tie, the one of highest priority. Dynamic inputs are resolved in their local compatibility transaction.
-     */
-    public Object2ObjectMap<AEKey, IPatternDetails> choosePatterns(AEKey output, Object2DoubleOpenHashMap<AEKey> scarcity)
+    private static long candidateOutputAmount(AEKey what, IPatternDetails pattern) {
+        long amount = 0;
+        for (var output : pattern.getOutputs()) {
+            if (output.amount() > 0 && output.what().equals(what)) {
+                amount = KeyAmounts.add(what, amount, output.amount());
+            }
+        }
+        return amount;
+    }
+
+    public Map<AEKey, IPatternDetails> choosePatterns(AEKey output, Object2DoubleMap<AEKey> scarcity)
         throws InterruptedException {
-        var chosen = new Object2ObjectOpenHashMap<AEKey, IPatternDetails>();
-        price(output, scarcity, new Object2DoubleOpenHashMap<>(), chosen);
+        return choosePatterns(buildGraph(output, 1), scarcity, null);
+    }
+
+    /**
+     * Price dependencies before consumers on the existing graph. Within a cycle only a route from outside
+     * the component supplies an initial price. A back edge to an unresolved material is never free.
+     */
+    public Object2ObjectMap<AEKey, IPatternDetails> choosePatterns(CraftingGraph graph,
+                                                                   Object2DoubleMap<AEKey> scarcity,
+                                                                   @Nullable CraftingPlan plan)
+        throws InterruptedException {
+        var chosen = new Object2ObjectLinkedOpenHashMap<AEKey, IPatternDetails>();
+        var prices = new double[graph.getNodeCount()];
+        var topology = graph.getTopology();
+        var order = topology.getTopologicalOrder();
+        for (int i = order.size() - 1; i >= 0; ) {
+            var node = order.get(i);
+            if (!topology.isCyclic(node)) {
+                prices[node.getOrdinal()] = price(graph, node, scarcity, prices, chosen, plan);
+                i--;
+                continue;
+            }
+            var members = topology.getComponents().get(topology.getComponentId(node)).nodes();
+            int count = members.size();
+            for (int j = 0; j < count; j++) prices[members.get(j).getOrdinal()] = Double.POSITIVE_INFINITY;
+            // A simple route needs at most one visit per component member. Productive feedback, stock and
+            // startup seeds are still handled by the quantity solver, not inferred from these estimates.
+            for (int round = 0; round < count; round++) {
+                boolean changed = false;
+                for (int j = 0; j < count; j++) {
+                    var member = members.get(j);
+                    int index = member.getOrdinal();
+                    double price = price(graph, member, scarcity, prices, null, null);
+                    if (price < prices[index]) {
+                        prices[index] = price;
+                        changed = true;
+                    }
+                }
+                if (!changed) break;
+            }
+            for (int j = 0; j < count; j++) {
+                var member = members.get(j);
+                if (member.getPatternCandidates().size() > 1) price(graph, member, scarcity, prices, chosen, plan);
+            }
+            // A closed component may be supplied by an existing seed. Propagate its own scarcity without
+            // pricing an unavailable conversion as an infinite cost for all of its external consumers.
+            for (int j = 0; j < count; j++) {
+                var member = members.get(j);
+                if (!Double.isFinite(prices[member.getOrdinal()]))
+                    prices[member.getOrdinal()] = scarcity.getDouble(member.getWhat());
+            }
+            i -= count;
+        }
         return chosen;
     }
 
-    private double price(AEKey what, Object2DoubleOpenHashMap<AEKey> scarcity, Object2DoubleOpenHashMap<AEKey> prices,
-                         Map<AEKey, IPatternDetails> chosen) throws InterruptedException {
-        if (prices.containsKey(what)) {
-            return prices.getDouble(what);
-        }
-        double own = scarcity.getDouble(what);
-        if (calc.canEmitFor(what)) {
-            prices.put(what, 0);
-            return 0;
-        }
-        var patterns = calc.getCraftingFor(what);
-        // A cycle back to the key is priced as free, so cycles alone never change the choice
-        prices.put(what, 0);
+    private double price(CraftingGraph graph, CraftingGraphNode node, Object2DoubleMap<AEKey> scarcity,
+                         double[] prices, @Nullable Map<AEKey, IPatternDetails> chosen, @Nullable CraftingPlan plan)
+        throws InterruptedException {
         calc.handlePausing();
-        var primary = patterns.isEmpty() ? null : patterns.getFirst();
-        IPatternDetails bestPattern = primary;
+        if (node.isEmitter()) return 0;
+        var what = node.getWhat();
+        var patterns = node.getPatternCandidates();
         double best = Double.POSITIVE_INFINITY;
-        var patternsList = ListTraversal.randomAccess(patterns);
-        Object[] patternsElements = ListTraversal.elements(patternsList);
-        int patternsSize = patternsList.size();
-        for (int patternIndex = 0, patternCount = patternsSize; patternIndex < patternCount; patternIndex++) {
-            var pattern = ListTraversal.get(patternsList, patternsElements, patternIndex);
-            long made = getRequestedOutputAmount(what, pattern);
-            if (made <= 0) continue;
+        IPatternDetails selected = null;
+        for (int index = 0, size = patterns.size(); index < size; index++) {
+            var pattern = patterns.get(index);
+            long made = index == 0 ? node.getOutputPerCraft() : candidateOutputAmount(what, pattern);
             double cost = 0;
             for (var input : pattern.getInputs()) {
                 var possible = input.getPossibleInputs();
-                if (possible.length == 0 || input.getMultiplier() <= 0) continue;
+                if (possible.length == 0 || input.getMultiplier() <= 0 || possible[0].amount() <= 0) continue;
+                var key = possible[0].what();
+                if (key.equals(what)) {
+                    if (possible[0].amount() > made / input.getMultiplier()) {
+                        made = 0;
+                        break;
+                    }
+                    made -= possible[0].amount() * input.getMultiplier();
+                    continue;
+                }
+                var child = graph.getNodeFor(key);
                 double amount = (double) possible[0].amount() * input.getMultiplier();
-                cost += amount * price(possible[0].what(), scarcity, prices, chosen);
+                cost += amount * (child == null ? scarcity.getDouble(key) : prices[child.getOrdinal()]);
             }
+            if (made <= 0) continue;
             cost /= made;
+            if (index > 0 && cost > 0 && plan != null && calc.canSupplyFromSurplus(node, pattern, made, plan)) {
+                cost = 0;
+            }
             if (cost < best) {
                 best = cost;
-                bestPattern = pattern;
+                selected = pattern;
+                if (cost == 0) break;
             }
         }
-        if (bestPattern != primary) {
-            chosen.put(what, bestPattern);
-        }
-        double result = best == Double.POSITIVE_INFINITY ? own : own + best;
-        prices.put(what, result);
-        return result;
+        if (chosen != null && selected != null && selected != node.getPattern()) chosen.put(what, selected);
+        return scarcity.getDouble(what) + (patterns.isEmpty() ? 0 : best);
     }
 
     private boolean isNativePattern(IPatternDetails pattern, boolean pseudo) {
@@ -134,9 +191,8 @@ public class GraphBuilder {
         this.emitLookupNanos = 0;
         this.nodeCount = 0;
         var graph = new CraftingGraph();
-        var requestStack = new ObjectOpenHashSet<AEKey>();
 
-        var rootNode = buildNodeRecursive(output, graph, requestStack, true);
+        var rootNode = buildNodeRecursive(output, graph, true);
         if (rootNode == null) throw new IllegalStateException("Graph root was not created");
         graph.setRootNode(rootNode);
         rootNode.setDemandAmount(requestedAmount);
@@ -154,7 +210,7 @@ public class GraphBuilder {
 
     public void addBoundary(CraftingGraph graph, CraftingGraphNode consumer, AEKey key)
         throws InterruptedException {
-        var producer = buildNodeRecursive(key, graph, new ObjectOpenHashSet<>(), false);
+        var producer = buildNodeRecursive(key, graph, false);
         consumer.addInput(new CraftingGraphEdge(key, 0, producer, false));
         if (producer != null) producer.addParent(consumer);
         graph.invalidateTopology();
@@ -163,9 +219,10 @@ public class GraphBuilder {
     private CraftingGraphNode buildNodeRecursive(
         AEKey what,
         CraftingGraph graph,
-        Set<AEKey> requestStack,
         boolean root
     ) throws InterruptedException {
+        var existing = graph.getNodeFor(what);
+        if (existing != null) return existing;
         long emitStart = this.trackPerformance ? System.nanoTime() : 0;
         boolean canEmit = calc.canEmitFor(what);
         if (this.trackPerformance) {
@@ -173,10 +230,6 @@ public class GraphBuilder {
         }
         if (canEmit) {
             var nodeKey = new CraftingGraph.NodeKey(what, null);
-            var existing = graph.getNode(nodeKey);
-            if (existing != null) {
-                return existing;
-            }
             var emitter = new CraftingGraphNode(what, null, List.of(new GenericStack(what, 1)), 1);
             graph.putNode(nodeKey, emitter);
             this.nodeCount++;
@@ -222,15 +275,6 @@ public class GraphBuilder {
         var primaryPattern = patterns.getFirst();
         var nodeKey = new CraftingGraph.NodeKey(what, primaryPattern);
 
-        var existing = graph.getNode(nodeKey);
-        if (existing != null) {
-            return existing;
-        }
-
-        if (requestStack.contains(what)) {
-            return graph.getNode(nodeKey);
-        }
-
         long outputAmount = getRequestedOutputAmount(what, primaryPattern);
         if (outputAmount <= 0) {
             throw invalidPattern("mismatched pattern outputs");
@@ -245,12 +289,10 @@ public class GraphBuilder {
         graph.putNode(nodeKey, node);
         this.nodeCount++;
 
-        requestStack.add(what);
         calc.handlePausing();
 
         if (!localUnit && !pseudo) {
-            buildExactInputs(node, graph, requestStack);
-            requestStack.remove(what);
+            buildExactInputs(node, graph);
             return node;
         }
 
@@ -298,7 +340,7 @@ public class GraphBuilder {
             var inputKey = graphInput.getKey();
             long inputAmount = graphInput.getLongValue();
 
-            var childNode = buildNodeRecursive(inputKey, graph, requestStack, false);
+            var childNode = buildNodeRecursive(inputKey, graph, false);
 
             var edge = new CraftingGraphEdge(inputKey, inputAmount, childNode,
                 pseudo);
@@ -313,11 +355,10 @@ public class GraphBuilder {
             }
         }
 
-        requestStack.remove(what);
         return node;
     }
 
-    private void buildExactInputs(CraftingGraphNode node, CraftingGraph graph, Set<AEKey> requestStack)
+    private void buildExactInputs(CraftingGraphNode node, CraftingGraph graph)
         throws InterruptedException {
         var pattern = node.getPattern();
         var slots = pattern.getInputs();
@@ -339,20 +380,30 @@ public class GraphBuilder {
                     }
                 }
             }
-            addExactEdge(node, graph, requestStack, stack.what(), amount, stack.amount(), returned);
+            addExactEdge(node, graph, stack.what(), amount, stack.amount(), returned);
             return;
         }
 
         var amounts = new Object2LongLinkedOpenHashMap<AEKey>();
-        var extractionUnits = new Object2LongOpenHashMap<AEKey>();
+        // A unit-sized first slot fixes the GCD at one regardless of later duplicates.
+        Object2LongOpenHashMap<AEKey> extractionUnits = null;
         for (var input : slots) {
             var stack = input.getPossibleInputs()[0];
             var key = stack.what();
             long amount = KeyAmounts.multiply(key, stack.amount(), input.getMultiplier());
-            KeyAmounts.addTo(amounts, key, amount);
-            long previousUnit = extractionUnits.getLong(key);
-            extractionUnits.put(key, previousUnit == 0 ? stack.amount()
-                : LongMath.gcd(previousUnit, stack.amount()));
+            long previous = amounts.addTo(key, amount);
+            KeyAmounts.add(key, previous, amount);
+            if (previous == 0) {
+                if (stack.amount() == 1) continue;
+                if (extractionUnits == null) {
+                    extractionUnits = new Object2LongOpenHashMap<>();
+                    extractionUnits.defaultReturnValue(1);
+                }
+                extractionUnits.put(key, stack.amount());
+            } else if (extractionUnits != null) {
+                long unit = extractionUnits.getLong(key);
+                if (unit > 1 && unit != stack.amount()) extractionUnits.put(key, LongMath.gcd(unit, stack.amount()));
+            }
         }
 
         // A single output can only be the requested key, which never counts as an input return.
@@ -371,15 +422,15 @@ public class GraphBuilder {
         for (var iterator = Object2LongMaps.fastIterator(amounts); iterator.hasNext(); ) {
             var input = iterator.next();
             var key = input.getKey();
-            addExactEdge(node, graph, requestStack, key, input.getLongValue(), extractionUnits.getLong(key),
+            addExactEdge(node, graph, key, input.getLongValue(), extractionUnits == null ? 1 : extractionUnits.getLong(key),
                 returned == null ? 0 : returned.getLong(key));
         }
     }
 
-    private void addExactEdge(CraftingGraphNode node, CraftingGraph graph, Set<AEKey> requestStack,
+    private void addExactEdge(CraftingGraphNode node, CraftingGraph graph,
                               AEKey key, long amount, long extractionUnit, long returned)
         throws InterruptedException {
-        var child = buildNodeRecursive(key, graph, requestStack, false);
+        var child = buildNodeRecursive(key, graph, false);
         var edge = new CraftingGraphEdge(key, amount, child, false);
         edge.setReturnedPerCraft(returned, extractionUnit);
         node.addInput(edge);

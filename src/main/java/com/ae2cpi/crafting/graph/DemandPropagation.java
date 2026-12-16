@@ -1,6 +1,7 @@
 package com.ae2cpi.crafting.graph;
 
 import appeng.api.config.Actionable;
+import appeng.api.stacks.AEKey;
 import appeng.api.stacks.KeyCounter;
 import com.ae2cpi.crafting.AmountOverflowException;
 import com.ae2cpi.crafting.CraftBranchFailure;
@@ -125,22 +126,18 @@ public class DemandPropagation {
         }
     }
 
-    private static void propagateLocalUnitBoundary(CraftingGraphNode node) {
-        if (!node.isLocalUnit()) return;
-        var planned = node.getPlannedBoundaryDemands();
-        if (planned == null) return;
-        for (var boundaryIterator2 = KeyCounterOps.fastIterator(planned); boundaryIterator2.hasNext(); ) {
-            var boundary = boundaryIterator2.next();
-            var edgeList6 = ListTraversal.randomAccess(node.getInputs());
-            Object[] edgeElements6 = ListTraversal.elements(edgeList6);
-            for (int edgeIndex6 = 0, edgeCount6 = edgeList6.size(); edgeIndex6 < edgeCount6; edgeIndex6++) {
-                var edge = ListTraversal.get(edgeList6, edgeElements6, edgeIndex6);
-                if (edge.inputKey().equals(boundary.getKey()) && edge.producer() != null) {
-                    edge.producer().addDemandAmount(boundary.getLongValue());
+    private static void propagateLocalUnitBoundary(CraftingGraphNode node, KeyCounter planned) {
+        if (node.getProductionDemand() <= 0) return;
+        var inputs = node.getInputs();
+        KeyCounterOps.forEach(planned, (entryKey, entryAmount) -> {
+            for (int i = 0, size = inputs.size(); i < size; i++) {
+                var edge = inputs.get(i);
+                if (edge.inputKey().equals(entryKey) && edge.producer() != null) {
+                    edge.producer().addDemandAmount(entryAmount);
                     break;
                 }
             }
-        }
+        });
     }
 
     public void propagate(CraftingGraph graph, @Nullable CraftingSimulationState inventory)
@@ -149,15 +146,13 @@ public class DemandPropagation {
         var topology = graph.getTopology();
         var solvedComponents = topology.isCondensed() ? new IntOpenHashSet() : null;
 
-        var nodeList = ListTraversal.randomAccess(order);
-        Object[] nodeElements = ListTraversal.elements(nodeList);
-        for (int nodeIndex = 0, nodeCount = nodeList.size(); nodeIndex < nodeCount; nodeIndex++) {
-            var node = ListTraversal.get(nodeList, nodeElements, nodeIndex);
+        for (int n = 0, size = order.size(); n < size; n++) {
+            var node = order.get(n);
             calculation.handlePausing();
             long times;
-            boolean cyclic = topology.isCondensed() && topology.isCyclic(node);
+            int componentId = topology.getComponentId(node);
+            boolean cyclic = componentId >= 0 && topology.getComponents().get(componentId).cyclic();
             if (cyclic) {
-                int componentId = topology.getComponentId(node);
                 if (solvedComponents.add(componentId)) {
                     var component = topology.getComponents().get(componentId);
                     solveCyclicComponent(graph, topology, component, inventory);
@@ -196,45 +191,55 @@ public class DemandPropagation {
                 node.setCraftTimes(times);
             }
 
-            // Byproducts already promised by a producer cover later demands. CPU replay independently
-            // proves their execution order; the final inventory reconciliation handles producers visited later.
-            if (inventory != null && !node.isLocalUnit() && node.getLocalComponentId() < 0 && times > 0) {
-                var outputs = new KeyCounter();
-                var outputList = ListTraversal.randomAccess(node.getOutputs());
-                Object[] outputElements = ListTraversal.elements(outputList);
-                for (int outputIndex = 0, outputCount = outputList.size(); outputIndex < outputCount; outputIndex++) {
-                    var output = ListTraversal.get(outputList, outputElements, outputIndex);
-                    KeyAmounts.addTo(outputs, output.what(), output.amount());
-                }
-                for (var outputIterator = KeyCounterOps.fastIterator(outputs); outputIterator.hasNext(); ) {
-                    var output = outputIterator.next();
-                    if (output.getKey().equals(node.getWhat())) continue;
-                    long made = KeyAmounts.multiply(output.getKey(), output.getLongValue(), times);
-                    var edgeList = ListTraversal.randomAccess(node.getInputs());
-                    Object[] edgeElements = ListTraversal.elements(edgeList);
-                    for (int edgeIndex = 0, edgeCount = edgeList.size(); edgeIndex < edgeCount; edgeIndex++) {
-                        var edge = ListTraversal.get(edgeList, edgeElements, edgeIndex);
-                        if (edge.inputKey().equals(output.getKey()))
-                            made = KeyAmounts.subtract(output.getKey(), made, edge.reusedForCrafts(times));
+            var inputs = node.getInputs();
+            int inputCount = inputs.size();
+            if (inventory != null && !node.isLocalUnit() && node.getLocalComponentId() < 0
+                && node.getPattern() != null && times > 0) {
+                var outputs = node.getOutputs();
+                // AE2 patterns may split a returned ingredient across several output slots. Account
+                // for its reuse once per key, just as the executor does.
+                if (outputs.size() > 2) {
+                    var products = new KeyCounter();
+                    for (var output : outputs)
+                        if (!output.what().equals(node.getWhat())) KeyAmounts.addTo(products, output.what(), output.amount());
+                    for (var it = KeyCounterOps.fastIterator(products); it.hasNext(); ) {
+                        var entry = it.next();
+                        supplyByproduct(inventory, inputs, times, entry.getKey(), entry.getLongValue());
                     }
-                    inventory.insert(output.getKey(), made, Actionable.MODULATE);
+                } else if (outputs.size() == 2) {
+                    for (int i = 0; i < 2; i++) {
+                        var output = outputs.get(i);
+                        if (!output.what().equals(node.getWhat()))
+                            supplyByproduct(inventory, inputs, times, output.what(), output.amount());
+                    }
                 }
             }
 
-            var edgeList2 = ListTraversal.randomAccess(node.getInputs());
-            Object[] edgeElements2 = ListTraversal.elements(edgeList2);
-            for (int edgeIndex2 = 0, edgeCount2 = edgeList2.size(); edgeIndex2 < edgeCount2; edgeIndex2++) {
-                var edge = ListTraversal.get(edgeList2, edgeElements2, edgeIndex2);
-                if (node.getLocalComponentId() >= 0) continue;
-                if (node.isLocalUnit() && node.getPlannedBoundaryDemands() != null) continue;
-                // A solved component already planned what its nodes take from each other
+            var planned = node.isLocalUnit() ? node.getPlannedBoundaryDemands() : null;
+            if (planned != null) {
+                propagateLocalUnitBoundary(node, planned);
+                continue;
+            }
+            if (node.getLocalComponentId() >= 0) continue;
+            for (int i = 0; i < inputCount; i++) {
+                var edge = inputs.get(i);
+                // A solved component already planned what its nodes take from each other.
                 if (!edge.cycleCut() && edge.producer() != null
-                    && !(cyclic && topology.getComponentId(edge.producer()) == topology.getComponentId(node))) {
+                    && !(cyclic && topology.getComponentId(edge.producer()) == componentId)) {
                     edge.producer().addDemandAmount(edge.requiredForCrafts(times));
                 }
             }
-            propagateLocalUnitBoundary(node);
         }
+    }
+
+    private static void supplyByproduct(CraftingSimulationState inventory, List<CraftingGraphEdge> inputs,
+                                        long times, AEKey key, long amount) {
+        long made = KeyAmounts.multiply(key, amount, times);
+        for (int i = 0, size = inputs.size(); i < size; i++) {
+            var edge = inputs.get(i);
+            if (edge.inputKey().equals(key)) made = KeyAmounts.subtract(key, made, edge.reusedForCrafts(times));
+        }
+        inventory.insert(key, made, Actionable.MODULATE);
     }
 
     private void solveCyclicComponent(CraftingGraph graph, CraftingGraphTopology topology,
@@ -510,6 +515,46 @@ public class DemandPropagation {
     }
 
     /**
+     * Follow one circuit of required inputs. If x units must be produced here, the next producer
+     * must make at least x * input / output + demand - stock. Compose those lower bounds exactly.
+     * A bound x >= a*x + b with a >= 1 and b > 0 cannot have a nonnegative solution. Rounding,
+     * additional inputs and startup seeds can only increase the requirement.
+     */
+    private static boolean diverges(List<CraftingGraphNode> nodes, Reference2IntOpenHashMap<CraftingGraphNode> indexes,
+                                    long[] stock) {
+        var path = new CraftingGraphEdge[nodes.size()];
+        int index = 0;
+        while (path[index] == null) {
+            var edges = nodes.get(index).getInputs();
+            for (int j = 0, size = edges.size(); j < size; j++) {
+                var edge = edges.get(j);
+                if (edge.producer() != null && edge.netInputPerCraft() > 0 && indexes.containsKey(edge.producer())) {
+                    path[index] = edge;
+                    break;
+                }
+            }
+            if (path[index] == null) return false;
+            index = indexes.getInt(path[index].producer());
+        }
+        // Alternative edges can make the selected circuit a proper subset of the SCC.
+        // Ignore the incoming path and compose the bound exactly once around the circuit.
+        int start = index;
+        var inputs = BigInteger.ONE;
+        var outputs = BigInteger.ONE;
+        var deficit = BigInteger.ZERO;
+        do {
+            var edge = path[index];
+            var input = BigInteger.valueOf(edge.netInputPerCraft());
+            inputs = inputs.multiply(input);
+            outputs = outputs.multiply(BigInteger.valueOf(nodes.get(index).getOutputPerCraft()));
+            index = indexes.getInt(edge.producer());
+            var shortfall = BigInteger.valueOf(nodes.get(index).getDemandAmount() - stock[index]);
+            deficit = deficit.multiply(input).add(shortfall.multiply(outputs));
+        } while (index != start);
+        return inputs.compareTo(outputs) >= 0 && deficit.signum() > 0;
+    }
+
+    /**
      * Fixed-input components need quantities, not an expanded tree of repeated availability probes.
      */
     private boolean solveFixedComponent(CraftingGraph graph, CraftingGraphTopology topology,
@@ -535,6 +580,7 @@ public class DemandPropagation {
         try {
             for (int round = 0; round < MAX_RING_ROUNDS; round++) {
                 if ((round & 255) == 0) calculation.handlePausing();
+                if (round == 8 && diverges(nodes, indexes, stock)) return false;
                 Arrays.fill(consumed, 0);
                 for (int i = 0; i < count; i++) {
                     var edgeList7 = ListTraversal.randomAccess(indexed[i].getInputs());

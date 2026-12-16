@@ -24,11 +24,13 @@ import appeng.api.crafting.IPatternDetails;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
 import appeng.api.stacks.KeyCounter;
+import com.ae2cpi.crafting.AEKey2LongMap;
 import com.ae2cpi.crafting.CraftingMetadataReplayContext;
 import com.ae2cpi.crafting.CraftingPlan;
 import com.ae2cpi.crafting.ImprovedCraftingCalculation;
 import com.ae2cpi.crafting.KeyAmounts;
 import com.ae2cpi.crafting.KeyCounterOps;
+import com.ae2cpi.util.CollectionLoops;
 import com.ae2cpi.util.ListTraversal;
 import com.google.common.collect.Iterables;
 import com.google.common.math.LongMath;
@@ -42,6 +44,7 @@ import org.jetbrains.annotations.Nullable;
 import java.util.Collections;
 import java.util.List;
 import java.util.RandomAccess;
+import java.util.function.Consumer;
 
 public abstract class CraftingSimulationState implements ICraftingSimulationState {
     /**
@@ -344,35 +347,37 @@ public abstract class CraftingSimulationState implements ICraftingSimulationStat
         return amount;
     }
 
-    public long getNetCraftedAmount(AEKey what) {
-        long amount = 0;
-        for (var entryIterator10 = Object2LongMaps.fastIterator(this.crafts); entryIterator10.hasNext(); ) {
-            Object2LongMap.Entry<IPatternDetails> entry = entryIterator10.next();
+    /**
+     * Sum positive per-recipe net output for all requested keys in one pass over the plan.
+     * A returned catalyst contributes no net output and must be present before the first craft.
+     */
+    public void addNetCraftedAmounts(AEKey2LongMap requested) {
+        if (requested.isEmpty()) return;
+        var produced = new AEKey2LongMap.CheckedOpenHashMap();
+        Consumer<GenericStack> collect = output -> {
+            if (requested.containsKey(output.what())) produced.addTo(output.what(), output.amount());
+        };
+        for (var it = Object2LongMaps.fastIterator(crafts); it.hasNext(); ) {
+            var entry = it.next();
             var pattern = entry.getKey();
-            long net = 0;
-            var outputList2 = ListTraversal.randomAccess(pattern.getOutputs());
-            Object[] outputElements2 = ListTraversal.elements(outputList2);
-            for (int outputIndex2 = 0, outputCount2 = outputList2.size(); outputIndex2 < outputCount2; outputIndex2++) {
-                var output = ListTraversal.get(outputList2, outputElements2, outputIndex2);
-                if (what.matches(output)) {
-                    net = KeyAmounts.add(what, net, output.amount());
-                }
-            }
-            if (net <= 0) {
-                continue;
-            }
+            CollectionLoops.forEach(pattern.getOutputs(), collect);
+            if (produced.isEmpty()) continue;
             for (var input : pattern.getInputs()) {
-                var possibleInputs = input.getPossibleInputs();
-                if (possibleInputs.length > 0 && what.matches(possibleInputs[0])) {
-                    net = KeyAmounts.subtract(what, net,
-                        KeyAmounts.multiply(what, possibleInputs[0].amount(), input.getMultiplier()));
-                }
+                var options = input.getPossibleInputs();
+                if (options.length == 0) continue;
+                var first = options[0];
+                var key = first.what();
+                if (produced.containsKey(key))
+                    produced.addTo(key, -KeyAmounts.multiply(key, first.amount(), input.getMultiplier()));
             }
-            if (net > 0) {
-                amount = KeyAmounts.add(what, amount, KeyAmounts.multiply(what, net, entry.getLongValue()));
+            for (var outputs = Object2LongMaps.fastIterator(produced); outputs.hasNext(); ) {
+                var output = outputs.next();
+                long net = output.getLongValue();
+                if (net > 0) requested.addTo(output.getKey(),
+                    KeyAmounts.multiply(output.getKey(), net, entry.getLongValue()));
             }
+            produced.clear();
         }
-        return amount;
     }
 
     public void ignore(AEKey stack) {

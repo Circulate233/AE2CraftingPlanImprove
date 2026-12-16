@@ -4,6 +4,7 @@ import appeng.api.config.Actionable;
 import appeng.api.crafting.IPatternDetails;
 import appeng.api.networking.IGrid;
 import appeng.api.networking.crafting.CalculationStrategy;
+import appeng.api.networking.crafting.ICraftingProvider;
 import appeng.api.networking.crafting.ICraftingService;
 import appeng.api.networking.crafting.ICraftingSimulationRequester;
 import appeng.api.stacks.AEItemKey;
@@ -11,6 +12,7 @@ import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
 import appeng.api.stacks.KeyCounter;
 import appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern;
+import appeng.me.service.helpers.NetworkCraftingProviders;
 import com.ae2cpi.crafting.inv.NetworkCraftingSimulationState;
 import com.ae2cpi.util.ListTraversal;
 import com.ae2cpi.util.MapTraversal;
@@ -221,6 +223,39 @@ public final class CraftingAssemblerRuntimeTests {
         return new ImprovedCraftingCalculation(level, grid, requester, new GenericStack(output, amount),
             CalculationStrategy.REPORT_MISSING_ITEMS, CraftingPerformanceListener.NOOP, null, () -> {},
             new NetworkCraftingSimulationState(inventory));
+    }
+
+    @GameTest(templateNamespace = "ae2cpi", template = "crafting_cpu_runtime", timeoutTicks = 200)
+    public static void snapshotsPreserveRegisteredPriorityAcrossProviderChanges(GameTestHelper helper) {
+        record Provider(List<IPatternDetails> patterns, int priority) implements ICraftingProvider {
+            @Override public List<IPatternDetails> getAvailablePatterns() { return patterns; }
+            @Override public int getPatternPriority() { return priority; }
+            @Override public boolean pushPattern(IPatternDetails pattern, KeyCounter[] inputs) { return false; }
+            @Override public boolean isBusy() { return false; }
+        }
+        var providers = new NetworkCraftingProviders();
+        var snapshots = (CraftingProviderSnapshot) providers;
+        var output = AEItemKey.of(Items.GOLD_INGOT);
+        var products = List.of(new GenericStack(output, 1));
+        var first = processing(List.of(new GenericStack(AEItemKey.of(Items.IRON_INGOT), 1)), products);
+        var second = processing(List.of(new GenericStack(AEItemKey.of(Items.COPPER_INGOT), 1)), products);
+        var base = new Provider(List.of(first, second), 0);
+        var override = new Provider(List.of(second), 10);
+        providers.addProvider(base);
+        var tied = snapshots.ae2cpi$getPlanningSnapshot();
+        providers.addProvider(override);
+        var preferred = snapshots.ae2cpi$getPlanningSnapshot();
+        helper.assertTrue(tied.hasTopPriority(output, first) && tied.hasTopPriority(output, second),
+            "a new registration changed the previous snapshot");
+        helper.assertTrue(!preferred.hasTopPriority(output, first) && preferred.hasTopPriority(output, second),
+            "duplicate recipe did not inherit its highest registered priority");
+        providers.removeProvider(override);
+        helper.assertTrue(snapshots.ae2cpi$getPlanningSnapshot().hasTopPriority(output, first),
+            "removing the override did not restore the tie");
+        providers.removeProvider(base);
+        helper.assertTrue(!snapshots.ae2cpi$getPlanningSnapshot().hasTopPriority(output, second),
+            "removed recipe still has priority");
+        helper.succeed();
     }
 
     private static IPatternDetails processing(List<GenericStack> inputs, List<GenericStack> outputs) {
