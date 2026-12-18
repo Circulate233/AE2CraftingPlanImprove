@@ -2,6 +2,7 @@ package com.ae2cpi.crafting;
 
 import appeng.api.config.Actionable;
 import appeng.api.crafting.IPatternDetails;
+import appeng.api.crafting.PatternDetailsHelper;
 import appeng.api.networking.IGrid;
 import appeng.api.networking.crafting.CalculationStrategy;
 import appeng.api.networking.crafting.ICraftingProvider;
@@ -12,25 +13,37 @@ import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
 import appeng.api.stacks.KeyCounter;
 import appeng.blockentity.crafting.IMolecularAssemblerSupportedPattern;
+import appeng.crafting.pattern.AECraftingPattern;
 import appeng.me.service.helpers.NetworkCraftingProviders;
 import com.ae2cpi.crafting.inv.NetworkCraftingSimulationState;
 import com.ae2cpi.util.ListTraversal;
 import com.ae2cpi.util.MapTraversal;
+import net.minecraft.core.HolderLookup;
 import net.minecraft.core.NonNullList;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.crafting.CraftingBookCategory;
 import net.minecraft.world.item.crafting.CraftingInput;
+import net.minecraft.world.item.crafting.CraftingRecipe;
+import net.minecraft.world.item.crafting.RecipeHolder;
+import net.minecraft.world.item.crafting.ShapedRecipe;
+import net.minecraft.world.item.crafting.ShapedRecipePattern;
 import net.minecraft.world.level.Level;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.common.crafting.CompoundIngredient;
+import net.neoforged.neoforge.common.crafting.DataComponentIngredient;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -39,6 +52,151 @@ import java.util.function.Consumer;
 @GameTestHolder("ae2cpi")
 @PrefixGameTestTemplate(false)
 public final class CraftingAssemblerRuntimeTests {
+    private static AEItemKey plate(int damage) {
+        return tool(Items.IRON_PICKAXE, damage);
+    }
+
+    private static AECraftingPattern ring(Level level, boolean substitutes, boolean custom) {
+        var ingredient = CompoundIngredient.of(DataComponentIngredient.of(true, plate(15).toStack()),
+            DataComponentIngredient.of(true, plate(14).toStack()));
+        var shape = ShapedRecipePattern.of(Map.of('P', ingredient), "PPP", "P P", "PPP");
+        var output = new ItemStack(Items.CARROT);
+        var recipe = custom ? new ShapedRecipe("", CraftingBookCategory.MISC, shape, output) {
+            @Override
+            public boolean isSpecial() {
+                return true;
+            }
+
+            @Override
+            public boolean matches(CraftingInput grid, Level level) {
+                return super.matches(grid, level) || jointReplacement(grid);
+            }
+
+            private boolean jointReplacement(CraftingInput grid) {
+                if (grid.size() != 9 || !grid.getItem(4).isEmpty()) return false;
+                for (int i = 0; i < 9; i++) {
+                    if (i != 4 && grid.getItem(i).getDamageValue() != 16) return false;
+                }
+                return true;
+            }
+
+            @Override
+            public ItemStack assemble(CraftingInput grid, HolderLookup.Provider registries) {
+                return matches(grid, level) ? output.copy() : ItemStack.EMPTY;
+            }
+        } : new ShapedRecipe("", CraftingBookCategory.MISC, shape, output);
+        var holder = new RecipeHolder<CraftingRecipe>(ResourceLocation.fromNamespaceAndPath("ae2cpi", "test_ring"), recipe);
+        var slots = new ItemStack[9];
+        Arrays.fill(slots, plate(15).toStack());
+        slots[4] = ItemStack.EMPTY;
+        var encoded = PatternDetailsHelper.encodeCraftingPattern(holder, slots, output, substitutes, false);
+        // AE2 resolves and retains the recipe when decoding the pattern. Restore the server registry immediately.
+        var manager = level.getRecipeManager();
+        var saved = manager.getRecipes();
+        try {
+            manager.replaceRecipes(List.of(holder));
+            return new AECraftingPattern(AEItemKey.of(encoded), level);
+        } finally {
+            manager.replaceRecipes(saved);
+        }
+    }
+
+    @GameTest(templateNamespace = "ae2cpi", template = "crafting_cpu_runtime", timeoutTicks = 200)
+    public static void ringPlansOnlyMissingInputsAndTheirProducers(GameTestHelper helper) throws Exception {
+        var level = helper.getLevel();
+        var output = AEItemKey.of(Items.CARROT);
+        var ingot = AEItemKey.of(Items.IRON_INGOT);
+        var encoded = plate(15);
+        var alternate = plate(14);
+        var ring = ring(level, true, false);
+        var fixed = ring(level, false, false);
+        var simulation = new CraftingAssemblerSimulation(ring, level);
+        helper.assertTrue(!simulation.acceptsReplacement(encoded, plate(1)) && simulation.acceptsReplacement(encoded, alternate),
+            "standard ingredient filtering ignored the stack components");
+        record Case(boolean substitutes, int stored, int alternatives, int producedDamage, int ingots) {}
+        for (var scenario : List.of(new Case(false, 8, 0, 0, 0), new Case(false, 0, 8, 0, 0),
+            new Case(true, 8, 0, 0, 0), new Case(true, 0, 0, 0, 0),
+            new Case(true, 5, 0, 0, 0), new Case(true, 0, 8, 0, 0), new Case(true, 5, 3, 0, 0),
+            new Case(true, 0, 0, 15, 8), new Case(true, 3, 0, 15, 5), new Case(true, 0, 0, 15, 5),
+            new Case(true, 0, 0, 14, 8), new Case(true, 3, 0, 14, 5), new Case(true, 0, 0, 14, 5),
+            new Case(true, 0, 3, 14, 5))) {
+            var pattern = scenario.substitutes ? ring : fixed;
+            var stock = new HashMap<AEKey, Long>();
+            for (int i = 0; i < 14; i++) stock.put(plate(i), 64L);
+            stock.put(encoded, (long) scenario.stored);
+            stock.put(alternate, (long) scenario.alternatives);
+            stock.put(ingot, (long) scenario.ingots);
+            var patterns = new HashMap<AEKey, List<IPatternDetails>>();
+            patterns.put(output, List.of(pattern));
+            var produced = plate(scenario.producedDamage);
+            var producer = processing(List.of(new GenericStack(ingot, 1)), List.of(new GenericStack(produced, 1)));
+            boolean hasProducer = scenario.producedDamage != 0;
+            if (hasProducer) patterns.put(produced, List.of(producer));
+            int alternatives = scenario.substitutes ? scenario.alternatives : 0;
+            int needed = 8 - scenario.stored - alternatives;
+            int missing = needed - scenario.ingots;
+            var state = new CraftingServiceExtensionRegistry.State(0, 0);
+            for (int attempt = 0; attempt < 2; attempt++) {
+                var calc = calculation(output, 1, patterns, stock, level, state);
+                var plan = calc.repairPlan(calc.runGraphBasedAttempt(1));
+                helper.assertTrue(plan.patternTimes().getLong(pattern) == 1 && plan.missingItems().get(output) == 0,
+                    "ring disappeared from the plan: " + scenario + ", rejection=" + calc.unavailableReason(output));
+                helper.assertTrue(plan.patternTimes().getLong(producer) == (hasProducer ? needed : 0),
+                    "incorrect upstream batch: " + scenario);
+                helper.assertTrue(plan.usedItems().get(encoded) == scenario.stored
+                    && plan.usedItems().get(alternate) == alternatives && plan.usedItems().get(ingot) == scenario.ingots,
+                    "incorrect stock allocation: " + scenario);
+                helper.assertTrue(plan.simulation() == (missing > 0)
+                    && plan.missingItems().get(hasProducer ? ingot : encoded) == missing
+                    && plan.missingItems().size() == (missing > 0 ? 1 : 0), "incorrect raw shortage: " + scenario);
+                helper.assertTrue(CraftingCpuReplay.runs(plan, calc), "ring cannot replay: " + scenario);
+                // Display replay can request recipe callbacks from this server thread.
+                var pending = plan.requestMetadata().orTimeout(5, java.util.concurrent.TimeUnit.SECONDS);
+                level.getServer().managedBlock(pending::isDone);
+                var root = pending.join().graph().orElseThrow().nodes().getFirst();
+                var displayed = new KeyCounter();
+                for (var edge : root.inputs()) displayed.add(edge.inputKey(), edge.needed());
+                if (root.localDisplay() != null) {
+                    for (var process : root.localDisplay().processes()) {
+                        if (process.pattern() != pattern) continue;
+                        for (var input : process.inputs()) displayed.add(input.output(), input.amount());
+                    }
+                }
+                int usedAlternate = alternatives + (scenario.producedDamage == 14 ? needed : 0);
+                helper.assertTrue(displayed.get(encoded) == 8 - usedAlternate && displayed.get(alternate) == usedAlternate,
+                    "ring materials missing from display: " + scenario);
+            }
+        }
+        helper.succeed();
+    }
+
+    @GameTest(templateNamespace = "ae2cpi", template = "crafting_cpu_runtime", timeoutTicks = 200)
+    public static void customRingPrioritizesDeclaredInputsAndAllowsJointReplacement(GameTestHelper helper) {
+        var level = helper.getLevel();
+        var pattern = ring(level, true, true);
+        var stock = new KeyCounter();
+        for (int i = 0; i < 14; i++) stock.set(plate(i), 8);
+        var inventory = new NetworkCraftingSimulationState(stock);
+        var simulation = new CraftingAssemblerSimulation(pattern, level);
+        var selected = simulation.select(inventory, true);
+        helper.assertTrue(selected != null && selected.consumed().get(plate(15)) == 8,
+            "fuzzy variants exhausted the budget before the encoded grid");
+        var outputs = new KeyCounter();
+        inventory.insert(plate(14), 8, Actionable.MODULATE);
+        var inputs = CraftingAssemblerSimulation.extractInputs(pattern, inventory, level, outputs, new KeyCounter(), 1);
+        helper.assertTrue(inputs != null && inputs.length == 1 && inputs[0].get(plate(14)) == 8
+            && outputs.get(AEItemKey.of(Items.CARROT)) == 1, "CPU missed the declared substitute");
+        var joint = new NetworkCraftingSimulationState(new KeyCounter());
+        joint.insert(plate(16), 7, Actionable.MODULATE);
+        helper.assertTrue(CraftingAssemblerSimulation.extractInputs(pattern, joint, level, outputs, new KeyCounter(), 1) == null
+            && joint.getAvailableAmount(plate(16)) == 7, "CPU invented or consumed missing inputs");
+        joint.insert(plate(16), 1, Actionable.MODULATE);
+        var result = simulation.select(joint, false);
+        helper.assertTrue(result != null && result.consumed().get(plate(16)) == 8,
+            "a custom replacement legal only as a group was filtered out");
+        helper.succeed();
+    }
+
     @GameTest(templateNamespace = "ae2cpi", template = "crafting_cpu_runtime", timeoutTicks = 200)
     public static void assemblerRemaindersSupplyTheOtherInputsOfItsParentPlan(GameTestHelper helper) throws Exception {
         var assembler = new ToolPattern(Items.HAY_BLOCK, 1) {

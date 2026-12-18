@@ -15,7 +15,7 @@ For the vast majority of cases, the calculation will always be completed within 
 
 This project is based on [AppliedEnergistics/Applied-Energistics-2](https://github.com/AppliedEnergistics/Applied-Energistics-2).
 
-The improved planner comes from [Applied-Energistics-2-Supergiant](https://github.com/FormlessDragon/Applied-Energistics-2-Supergiant). Version 1.2.1 incorporates planner changes through [776962212](https://github.com/FormlessDragon/Applied-Energistics-2-Supergiant/commit/7769622128d3843192c869a047d84b37b2d0b4b9).
+The improved planner comes from [Applied-Energistics-2-Supergiant](https://github.com/FormlessDragon/Applied-Energistics-2-Supergiant). Version 1.2.2 adapts the [assembler substitution fix](https://github.com/FormlessDragon/Applied-Energistics-2-Supergiant/commit/10b1cbf08bf9d98377f14ae0a9cf46f30912c9b0) so the planner can request missing ingredients from substitute patterns and report raw material shortages.
 
 ## Features
 

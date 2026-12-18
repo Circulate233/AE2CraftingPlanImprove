@@ -43,6 +43,7 @@ import it.unimi.dsi.fastutil.objects.Reference2LongMap;
 import net.minecraft.network.chat.Component;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
@@ -76,6 +77,7 @@ public class CraftingTreeProcess {
     private @Nullable Map<AEKey, Catalyst> reusableCatalysts;
     private @Nullable KeyCounter preciseContainers;
     private final CraftingTreeNode[] slotNodes;
+    private final @Nullable List<GenericStack> craftableInputs;
     private long activeRequestTimes;
     private long assemblerOutput;
     private Preview reusablePreview;
@@ -108,6 +110,7 @@ public class CraftingTreeProcess {
             ? job.assemblerSimulation(assembler) : null;
         if (assemblerSimulation == null) updateLimitQty();
 
+        GenericStack[] replacements = null;
         for (int x = 0; x < this.inputs.length; ++x) {
             var input = this.inputs[x];
             var firstInput = input.getPossibleInputs()[0];
@@ -118,7 +121,12 @@ public class CraftingTreeProcess {
             node.setRemainderRequestContext(this, x, false);
             this.slotNodes[x] = node;
             this.nodes.put(node, catalyst == null ? input.getMultiplier() : catalyst.consumed());
+            if (assemblerSimulation != null && !node.getWhat().equals(firstInput.what())) {
+                if (replacements == null) replacements = new GenericStack[this.inputs.length];
+                replacements[x] = new GenericStack(node.getWhat(), firstInput.amount());
+            }
         }
+        this.craftableInputs = replacements == null ? null : Arrays.asList(replacements);
     }
 
     static MachineInfo collectMachineInfo(ImprovedCraftingCalculation calculation, ICraftingService craftingService,
@@ -608,14 +616,14 @@ public class CraftingTreeProcess {
             var marker = this.job.createCalculationMarker();
             var step = new ChildCraftingSimulationState(inventory);
             try {
-                var selected = Objects.requireNonNull(this.assemblerSimulation).select(step, true);
+                var selected = Objects.requireNonNull(this.assemblerSimulation).select(step, true, craftableInputs);
                 if (selected == null) throw this.assemblerSimulation.selectionFailure(this.parent.getWhat(),
                     requested - done, "select-with-missing");
                 var keys = acquisitionOrder(selected.consumed());
                 acquireInputs(step, keys, selected, null, requested - done, false);
-                var result = this.assemblerSimulation.select(step, false);
+                var result = this.assemblerSimulation.select(step, false, craftableInputs);
                 if (result == null && acquireInputs(step, keys, selected, null, requested - done, true))
-                    result = this.assemblerSimulation.select(step, false);
+                    result = this.assemblerSimulation.select(step, false, craftableInputs);
                 if (result == null) throw this.assemblerSimulation.selectionFailure(this.parent.getWhat(),
                     requested - done, "select-after-acquiring-inputs");
                 var batch = CraftingAssemblerBatch.plan(this.assemblerSimulation, result, step, requested - done);

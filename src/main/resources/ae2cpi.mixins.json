@@ -6,6 +6,7 @@
   "compatibilityLevel": "JAVA_21",
   "mixins": [
     "crafting.CraftingCalculationMixin",
+    "crafting.CraftingPatternAccessor",
     "crafting.CraftingServiceIntrospectionMixin",
     "crafting.GridMixin",
     "crafting.CraftingProviderListAccessor",
