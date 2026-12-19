@@ -6,6 +6,7 @@ import appeng.api.crafting.PatternDetailsHelper;
 import appeng.api.networking.crafting.ICraftingPlan;
 import appeng.api.networking.crafting.ICraftingProvider;
 import appeng.api.stacks.AEItemKey;
+import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
 import appeng.api.stacks.KeyCounter;
 import appeng.crafting.CraftingLink;
@@ -98,7 +99,8 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
         var definition = pattern.getDefinition();
         for (var existing : taskView.keySet()) {
             if (existing.getDefinition().equals(definition)
-                && CraftingCompatibilityRegistry.isPseudo(existing) == pseudo) {
+                && CraftingCompatibilityRegistry.isPseudo(existing) == pseudo
+                && PseudoPatternDetails.isTemporary(existing) == PseudoPatternDetails.isTemporary(pattern)) {
                 return existing;
             }
         }
@@ -114,13 +116,28 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
         ae2cpi$importPlan(plan);
     }
 
+    @Redirect(method = "<init>(Lappeng/api/networking/crafting/ICraftingPlan;Lappeng/crafting/execution/ExecutingCraftingJob$CraftingDifferenceListener;Lappeng/crafting/CraftingLink;Ljava/lang/Integer;)V",
+        at = @At(value = "INVOKE", target = "Lappeng/api/stacks/AEKey;getAmountPerUnit()I"), require = 1)
+    private int ae2cpi$trackRawOutputAmounts(AEKey key) {
+        // AE2 already multiplies the raw stack amount by the task count. Arrivals use those same units.
+        return 1;
+    }
+
     @Inject(method = "<init>(Lnet/minecraft/nbt/CompoundTag;Lnet/minecraft/core/HolderLookup$Provider;Lappeng/crafting/execution/ExecutingCraftingJob$CraftingDifferenceListener;Lappeng/crafting/execution/CraftingCpuLogic;)V",
-        at = @At(value = "INVOKE", target = "Ljava/lang/Object;<init>()V", shift = At.Shift.AFTER), require = 1)
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/nbt/CompoundTag;getList(Ljava/lang/String;I)Lnet/minecraft/nbt/ListTag;", ordinal = 1), require = 1)
     private void ae2cpi$prepareTaskPseudoDecode(CompoundTag data, HolderLookup.Provider registries,
                                                 @Coerce Object postCraftingDifference,
                                                 CraftingCpuLogic cpu,
                                                 CallbackInfo callback) {
         ae2cpi$decodedTaskPseudo = new ArrayDeque<>();
+        var level = ((CraftingCpuLogicAccessor) cpu).ae2cpi$getCluster().getLevel();
+        var temporaryPatterns = data.getList(ExecutingCraftingJobNbt.TEMPORARY_PATTERNS, Tag.TAG_COMPOUND);
+        for (int i = 0; i < temporaryPatterns.size(); i++) {
+            var definition = AEItemKey.fromTag(registries, temporaryPatterns.getCompound(i));
+            var details = definition == null ? null : PatternDetailsHelper.decodePattern(definition, level);
+            if (details == null) throw new IllegalArgumentException("Unknown temporary crafting pattern");
+            ae2cpi$addTemporaryPattern(details);
+        }
         ListTag serializedTasks = data.getList("tasks", Tag.TAG_COMPOUND);
         int serializedTasksSize = serializedTasks.size();
         for (int i = 0; i < serializedTasksSize; i++) {
@@ -137,7 +154,13 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
         boolean pseudo = ae2cpi$decodedTaskPseudo != null
             && !ae2cpi$decodedTaskPseudo.isEmpty()
             && ae2cpi$decodedTaskPseudo.removeFirst();
-        return pseudo && details != null ? PseudoPatternDetails.wrap(details) : details;
+        return pseudo && details != null ? ae2cpi$restorePseudo(details) : details;
+    }
+
+    @Unique
+    private IPatternDetails ae2cpi$restorePseudo(IPatternDetails details) {
+        var temporary = ae2cpi$temporaryProviders.get(details.getDefinition());
+        return temporary == null ? PseudoPatternDetails.wrap(details) : temporary.pattern();
     }
 
     @Inject(method = "<init>(Lnet/minecraft/nbt/CompoundTag;Lnet/minecraft/core/HolderLookup$Provider;Lappeng/crafting/execution/ExecutingCraftingJob$CraftingDifferenceListener;Lappeng/crafting/execution/CraftingCpuLogic;)V",
@@ -160,7 +183,7 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
             var details = definition == null ? null : PatternDetailsHelper.decodePattern(definition, level);
             if (details != null) {
                 if (item.getBoolean(ExecutingCraftingJobNbt.PSEUDO)) {
-                    details = PseudoPatternDetails.wrap(details);
+                    details = ae2cpi$restorePseudo(details);
                 }
                 ae2cpi$mergedTasks.put(details, new MergedCraftingTask(
                     item.getLong(ExecutingCraftingJobNbt.CRAFTING_PROGRESS)));
@@ -173,15 +196,6 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
             ExecutingCraftingJobNbt.TOTAL_FINAL_OUTPUT_AMOUNT,
             finalOutput == null ? 0 : finalOutput.amount());
 
-        ListTag temporaryPatterns = data.getList(ExecutingCraftingJobNbt.TEMPORARY_PATTERNS, Tag.TAG_COMPOUND);
-        int temporaryPatternsSize = temporaryPatterns.size();
-        for (int i = 0; i < temporaryPatternsSize; i++) {
-            var definition = AEItemKey.fromTag(registries, temporaryPatterns.getCompound(i));
-            var details = definition == null ? null : PatternDetailsHelper.decodePattern(definition, level);
-            if (details != null) {
-                ae2cpi$addTemporaryPattern(details);
-            }
-        }
         if (data.contains("ae2cpi$dispatchOrder", Tag.TAG_LIST)) {
             var definitions = data.getList("ae2cpi$dispatchPatterns", Tag.TAG_COMPOUND);
             var patterns = new ObjectArrayList<IPatternDetails>();
@@ -192,7 +206,7 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
                 var key = AEItemKey.fromTag(registries, item);
                 var pattern = key == null ? null : PatternDetailsHelper.decodePattern(key, level);
                 if (pattern == null) throw new IllegalArgumentException("Unknown pattern in crafting dispatch order");
-                if (item.getBoolean(ExecutingCraftingJobNbt.PSEUDO)) pattern = PseudoPatternDetails.wrap(pattern);
+                if (item.getBoolean(ExecutingCraftingJobNbt.PSEUDO)) pattern = ae2cpi$restorePseudo(pattern);
                 var canonical = ae2cpi$findCanonicalTaskPattern(taskView, pattern);
                 patterns.add(canonical == null ? pattern : canonical);
             }
@@ -313,21 +327,9 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
             throw new IllegalArgumentException("Cannot merge crafting jobs with different final outputs");
         }
 
-        var temporaryProviders = new Object2ObjectOpenHashMap<AEItemKey, TemporaryPseudoCraftingProvider>();
-        if (plan instanceof TemporaryProviderPlan temporaryPlan) {
-            var providerList = ListTraversal.randomAccess(temporaryPlan.ae2cpi$temporaryProviders());
-            Object[] providerElements = ListTraversal.elements(providerList);
-            for (int providerIndex = 0, providerCount = providerList.size(); providerIndex < providerCount; providerIndex++) {
-                var provider = ListTraversal.get(providerList, providerElements, providerIndex);
-                var patternList2 = ListTraversal.randomAccess(provider.getAvailablePatterns());
-                Object[] patternElements2 = ListTraversal.elements(patternList2);
-                for (int patternIndex2 = 0, patternCount2 = patternList2.size(); patternIndex2 < patternCount2; patternIndex2++) {
-                    var pattern = ListTraversal.get(patternList2, patternElements2, patternIndex2);
-                    var pseudo = PseudoPatternDetails.wrap(PseudoPatternDetails.unwrap(pattern));
-                    temporaryProviders.put(PseudoPatternDetails.unwrap(pseudo).getDefinition(),
-                        new TemporaryPseudoCraftingProvider(pseudo));
-                }
-            }
+        var placeholder = TemporaryProviderPlan.placeholder(plan);
+        if (ae2cpi$hasPlaceholderFinalOutput() != (placeholder != null)) {
+            throw new IllegalArgumentException("Cannot merge a manual delivery with a real output");
         }
 
         var waitingDeltas = new ObjectArrayList<MergedPlanDelta.Waiting>();
@@ -355,8 +357,7 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
                 Object[] outputElements = ListTraversal.elements(outputList);
                 for (int outputIndex = 0, outputCount = outputList.size(); outputIndex < outputCount; outputIndex++) {
                     var output = ListTraversal.get(outputList, outputElements, outputIndex);
-                    long amount = LongMath.saturatedMultiply(output.amount(),
-                        LongMath.saturatedMultiply(times, output.what().getAmountPerUnit()));
+                    long amount = LongMath.saturatedMultiply(output.amount(), times);
                     outputWork.add(new MergedPlanDelta.Output(amount, output.what().getType()));
                 }
                 taskDeltas.add(new MergedPlanDelta.Task(pattern, times, List.copyOf(outputWork)));
@@ -372,8 +373,7 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
                 Object[] outputElements2 = ListTraversal.elements(outputList2);
                 for (int outputIndex2 = 0, outputCount2 = outputList2.size(); outputIndex2 < outputCount2; outputIndex2++) {
                     var output = ListTraversal.get(outputList2, outputElements2, outputIndex2);
-                    long amount = LongMath.saturatedMultiply(output.amount(),
-                        LongMath.saturatedMultiply(times, output.what().getAmountPerUnit()));
+                    long amount = LongMath.saturatedMultiply(output.amount(), times);
                     outputWork.add(new MergedPlanDelta.Output(amount, output.what().getType()));
                 }
                 taskDeltas.add(new MergedPlanDelta.Task(pattern, times, List.copyOf(outputWork)));
@@ -402,7 +402,7 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
         ae2cpi$remainingIntermediateFinalOutput = mergedIntermediate;
         finalOutput = new GenericStack(key, mergedTotal);
         ae2cpi$planBytes = LongMath.saturatedAdd(ae2cpi$planBytes, plan.bytes());
-        ae2cpi$temporaryProviders.putAll(temporaryProviders);
+        if (placeholder != null) ae2cpi$temporaryProviders.put(placeholder.pattern().getDefinition(), placeholder);
 
         var deltaList = waitingDeltas;
         Object[] deltaElements = deltaList.elements();
@@ -465,30 +465,19 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
         ae2cpi$totalFinalOutputAmount = plan.finalOutput().amount();
         ae2cpi$remainingIntermediateFinalOutput = plan instanceof CraftingPlan craftingPlan
             ? craftingPlan.intermediateForSubmission(waitingForFinalInput) : 0;
-        if (plan instanceof TemporaryProviderPlan temporaryPlan) {
-            var providerList2 = ListTraversal.randomAccess(temporaryPlan.ae2cpi$temporaryProviders());
-            Object[] providerElements2 = ListTraversal.elements(providerList2);
-            for (int providerIndex2 = 0, providerCount2 = providerList2.size(); providerIndex2 < providerCount2; providerIndex2++) {
-                ICraftingProvider provider = ListTraversal.get(providerList2, providerElements2, providerIndex2);
-                var patternList3 = ListTraversal.randomAccess(provider.getAvailablePatterns());
-                Object[] patternElements3 = ListTraversal.elements(patternList3);
-                for (int patternIndex3 = 0, patternCount3 = patternList3.size(); patternIndex3 < patternCount3; patternIndex3++) {
-                    IPatternDetails pattern = ListTraversal.get(patternList3, patternElements3, patternIndex3);
-                    ae2cpi$addTemporaryPattern(pattern);
-                }
-            }
-        }
+        var placeholder = TemporaryProviderPlan.placeholder(plan);
+        if (placeholder != null) ae2cpi$temporaryProviders.put(placeholder.pattern().getDefinition(), placeholder);
     }
 
     @Override
     public Iterable<ICraftingProvider> ae2cpi$getProviders(IPatternDetails pattern) {
-        var provider = ae2cpi$temporaryProviders.get(PseudoPatternDetails.unwrap(pattern).getDefinition());
+        var provider = PseudoPatternDetails.isTemporary(pattern) ? ae2cpi$temporaryProviders.get(pattern.getDefinition()) : null;
         return ExecutingCraftingJobState.preferTemporary(provider, List::of);
     }
 
     @Override
     public boolean ae2cpi$isTemporaryPattern(IPatternDetails pattern) {
-        return ae2cpi$temporaryProviders.containsKey(PseudoPatternDetails.unwrap(pattern).getDefinition());
+        return PseudoPatternDetails.isTemporary(pattern) && ae2cpi$temporaryProviders.containsKey(pattern.getDefinition());
     }
 
     @Override
@@ -535,8 +524,7 @@ public abstract class ExecutingCraftingJobMixin implements ExecutingCraftingJobE
 
     @Unique
     private void ae2cpi$addTemporaryPattern(IPatternDetails pattern) {
-        var pseudo = PseudoPatternDetails.wrap(PseudoPatternDetails.unwrap(pattern));
-        var provider = new TemporaryPseudoCraftingProvider(pseudo);
-        ae2cpi$temporaryProviders.put(PseudoPatternDetails.unwrap(pseudo).getDefinition(), provider);
+        var provider = new TemporaryPseudoCraftingProvider(pattern);
+        ae2cpi$temporaryProviders.put(pattern.getDefinition(), provider);
     }
 }

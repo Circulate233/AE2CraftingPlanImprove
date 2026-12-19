@@ -6,7 +6,9 @@ import appeng.api.crafting.PatternDetailsHelper;
 import appeng.api.networking.crafting.CalculationStrategy;
 import appeng.api.networking.crafting.ICraftingPlan;
 import appeng.api.networking.crafting.ICraftingSimulationRequester;
+import appeng.api.stacks.AEFluidKey;
 import appeng.api.stacks.AEItemKey;
+import appeng.api.stacks.AEKey;
 import appeng.api.stacks.GenericStack;
 import appeng.core.definitions.AEBlocks;
 import appeng.crafting.execution.CraftingCpuLogic;
@@ -25,11 +27,16 @@ import com.ae2cpi.crafting.ExecutingCraftingJobExtension;
 import com.ae2cpi.crafting.ExecutingCraftingJobNbt;
 import com.ae2cpi.crafting.ExecutingCraftingTaskExtension;
 import com.ae2cpi.crafting.KeyCounterOps;
+import com.ae2cpi.crafting.PseudoPatternDetails;
+import com.ae2cpi.crafting.TemporaryProviderPlan;
+import com.ae2cpi.crafting.TemporaryPseudoCraftingProvider;
 import com.ae2cpi.force.ForceCraftingCpuCluster;
+import com.ae2cpi.force.ForceCraftingCpuLogic;
 import com.ae2cpi.force.ForceCraftingService;
 import com.ae2cpi.mixins.force.CraftingCpuLogicAccessor;
 import com.ae2cpi.mixins.force.CraftingServiceAccessor;
 import com.ae2cpi.mixins.force.ExecutingCraftingJobAccessor;
+import com.ae2cpi.temporary.TemporaryPseudoCraftingRequester;
 import com.ae2cpi.upgrade.PatternProviderUpgradeHost;
 import com.ae2cpi.util.ListTraversal;
 import com.ae2cpi.util.MapTraversal;
@@ -46,6 +53,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ItemLike;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.material.Fluids;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 
@@ -102,6 +110,113 @@ public final class CraftingCpuRuntimeTests {
         setupTicks = 30)
     public static void craftingCpuRuntime(GameTestHelper rawHelper) {
         testRuntime(new PlotTestHelper(new BlockPos(1, 1, 5), rawHelper.testInfo));
+    }
+
+    @GameTest(templateNamespace = "ae2cpi", template = "crafting_cpu_runtime", timeoutTicks = 400, setupTicks = 30)
+    public static void mergedDeliveriesKeepTheIdenticalMachinePatternAfterReload(GameTestHelper rawHelper) {
+        var helper = new PlotTestHelper(new BlockPos(1, 1, 5), rawHelper.testInfo);
+        var diamond = AEItemKey.of(Items.DIAMOND);
+        var planks = AEItemKey.of(Items.OAK_PLANKS);
+        var output = List.of(new GenericStack(planks, 1));
+        var first = new PlanRequest(helper, planks, 1);
+        first.temporary = new TemporaryPseudoCraftingProvider(List.of(new GenericStack(diamond, 1)), output);
+        var second = new PlanRequest(helper, planks, 1);
+        second.temporary = new TemporaryPseudoCraftingProvider(output, output);
+        helper.startSequence().thenWaitUntil(first::tick).thenWaitUntil(second::tick).thenExecute(() -> {
+            var grid = helper.getGrid(GRID_POS);
+            var service = (CraftingService) grid.getCraftingService();
+            var cluster = ((CraftingServiceAccessor) service).ae2cpi$getCraftingCpuClusters().iterator().next();
+            var logic = cluster.craftingLogic;
+            var source = new MachineSource(grid::getPivot);
+            helper.check(((ForceCraftingCpuCluster) (Object) cluster).ae2cpi$submitJob(
+                grid, first.plan(), source, null, true).successful(), "could not start the first delivery");
+            helper.check(((ForceCraftingCpuLogic) logic).ae2cpi$tryMergeJob(grid, second.plan(), source).successful(),
+                "could not merge the second delivery");
+            var saved = new CompoundTag();
+            logic.writeToNBT(saved, helper.getLevel().registryAccess());
+            logic.readFromNBT(saved, helper.getLevel().registryAccess());
+            var job = (ExecutingCraftingJobExtension) ((CraftingCpuLogicAccessor) logic).ae2cpi$getJob();
+            helper.check(job.ae2cpi$tasks().size() == 3, "machine and delivery tasks were combined");
+            helper.check(logic.insert(diamond, 2, Actionable.MODULATE) == 2, "missing inputs were counted incorrectly");
+            for (int i = 0; i < 2; i++) {
+                helper.check(logic.executeCrafting(1, service, grid.getEnergyService(), helper.getLevel()) == 1,
+                    "machine or delivery failed to push");
+            }
+            helper.check(job.ae2cpi$getRemainingAmount() == 1 && logic.getWaitingFor(planks) == 1,
+                "the real machine push completed a delivery");
+            helper.check(logic.insert(planks, 1, Actionable.MODULATE) == 1 && logic.hasJob(),
+                "the machine's arrival completed a delivery");
+            helper.check(logic.executeCrafting(1, service, grid.getEnergyService(), helper.getLevel()) == 1
+                && !logic.hasJob(), "the second delivery stalled");
+        }).thenSucceed();
+    }
+
+    @GameTest(templateNamespace = "ae2cpi", template = "crafting_cpu_runtime", timeoutTicks = 400, setupTicks = 30)
+    public static void mergedFluidDeliveriesTrackRawAmounts(GameTestHelper rawHelper) {
+        var helper = new PlotTestHelper(new BlockPos(1, 1, 5), rawHelper.testInfo);
+        var diamond = AEItemKey.of(Items.DIAMOND);
+        var water = AEFluidKey.of(Fluids.WATER);
+        var request = new PlanRequest(helper, water, 1000);
+        request.temporary = new TemporaryPseudoCraftingProvider(
+            List.of(new GenericStack(diamond, 1)), List.of(new GenericStack(water, 1000)));
+        helper.startSequence().thenWaitUntil(request::tick).thenExecute(() -> {
+            var grid = helper.getGrid(GRID_POS);
+            var service = (CraftingService) grid.getCraftingService();
+            var cluster = ((CraftingServiceAccessor) service).ae2cpi$getCraftingCpuClusters().iterator().next();
+            var logic = cluster.craftingLogic;
+            var source = new MachineSource(grid::getPivot);
+            helper.check(((ForceCraftingCpuCluster) (Object) cluster).ae2cpi$submitJob(
+                grid, request.plan(), source, null, true).successful(), "fluid job failed to start");
+            helper.check(((ForceCraftingCpuLogic) logic).ae2cpi$tryMergeJob(grid, request.plan(), source).successful(),
+                "fluid job failed to merge");
+            var job = ((CraftingCpuLogicAccessor) logic).ae2cpi$getJob();
+            var tracker = ((ExecutingCraftingJobAccessor) job).ae2cpi$getTimeTracker();
+            helper.check(logic.insert(diamond, 2, Actionable.MODULATE) == 2 && tracker.getProgress() == 0.5f,
+                "new and merged fluids were counted in different units");
+            for (int i = 1; i <= 2; i++) {
+                helper.check(logic.executeCrafting(1, service, grid.getEnergyService(), helper.getLevel()) == 1,
+                    "fluid delivery stalled");
+                helper.check(tracker.getProgress() == 0.5f + i * 0.25f, "delivery did not advance progress exactly once");
+            }
+            helper.check(!logic.hasJob(), "fluid deliveries left an unfinished job");
+        }).thenSucceed();
+    }
+
+    @GameTest(templateNamespace = "ae2cpi", template = "crafting_cpu_runtime", timeoutTicks = 400, setupTicks = 30)
+    public static void temporaryDeliveryRequiresItsRealInputsAfterReload(GameTestHelper rawHelper) {
+        var helper = new PlotTestHelper(new BlockPos(1, 1, 5), rawHelper.testInfo);
+        var diamond = AEItemKey.of(Items.DIAMOND);
+        var bucket = AEItemKey.of(Items.BUCKET);
+        var provider = new TemporaryPseudoCraftingProvider(
+            List.of(new GenericStack(diamond, 1), new GenericStack(AEItemKey.of(Items.STONE), 1)),
+            List.of(new GenericStack(diamond, 1), new GenericStack(bucket, 1)));
+        var request = new PlanRequest(helper, diamond, 1);
+        request.temporary = provider;
+        helper.startSequence().thenWaitUntil(request::tick).thenExecute(() -> {
+            var plan = request.plan();
+            helper.check(plan.missingItems().get(diamond) == 1 && plan.patternTimes().size() == 1,
+                "the manual output hid the missing ingredient");
+            var grid = helper.getGrid(GRID_POS);
+            var service = (CraftingService) grid.getCraftingService();
+            var cluster = ((CraftingServiceAccessor) service).ae2cpi$getCraftingCpuClusters().iterator().next();
+            var logic = cluster.craftingLogic;
+            var result = ((ForceCraftingCpuCluster) (Object) cluster).ae2cpi$submitJob(
+                grid, plan, new MachineSource(grid::getPivot), null, true);
+            helper.check(result.successful(), "temporary job could not be force started");
+            var saved = new CompoundTag();
+            logic.writeToNBT(saved, helper.getLevel().registryAccess());
+            logic.readFromNBT(saved, helper.getLevel().registryAccess());
+            var job = (ExecutingCraftingJobExtension) ((CraftingCpuLogicAccessor) logic).ae2cpi$getJob();
+            helper.check(logic.getPendingOutputs(bucket) == 0 && logic.getPendingOutputs(diamond) == 1,
+                "manual by-products were counted as pending CPU work");
+            helper.check(logic.insert(diamond, 1, Actionable.MODULATE) == 1 && logic.hasJob()
+                && job.ae2cpi$getRemainingAmount() == 1, "a forced ingredient completed the placeholder");
+            helper.check(logic.executeCrafting(1, service, grid.getEnergyService(), helper.getLevel()) == 1
+                && !logic.hasJob(), "the restored delivery task did not finish");
+            helper.check(job.ae2cpi$pseudoInventory().list.isEmpty(), "manual outputs entered pseudo inventory");
+            helper.check(grid.getStorageService().getCachedInventory().get(diamond) == 1,
+                "the CPU did not return the real ingredient");
+        }).thenSucceed();
     }
 
     @GameTest(
@@ -193,6 +308,19 @@ public final class CraftingCpuRuntimeTests {
             .thenSucceed();
     }
 
+    @GameTest(templateNamespace = "ae2cpi", template = "crafting_plan_conversions", timeoutTicks = 400, setupTicks = 30)
+    public static void temporaryDeliveryPreservesOrderedConversions(GameTestHelper rawHelper) {
+        var helper = new PlotTestHelper(new BlockPos(1, 1, 5), rawHelper.testInfo);
+        com.ae2cpi.crafting.CraftingServiceExtensionRegistry.state(helper.getGrid(GRID_POS))
+            .setRecursiveIngredientReserveAmount(0);
+        var display = AEItemKey.of(Items.EMERALD);
+        var request = new PlanRequest(helper, display, 1);
+        request.temporary = new TemporaryPseudoCraftingProvider(List.of(new GenericStack(AEItemKey.of(Items.DIAMOND), 1)),
+            List.of(new GenericStack(display, 1)));
+        helper.startSequence().thenWaitUntil(request::tick).thenExecute(() -> executeConversionWitness(helper, request.plan()))
+            .thenSucceed();
+    }
+
     private static void buildConversions(PlotBuilder plot) {
         craftingCube(plot);
         plot.cable("0 0 -2");
@@ -269,7 +397,7 @@ public final class CraftingCpuRuntimeTests {
                 var entry = entryIterator4.next();
                 var task = (ExecutingCraftingTaskExtension) taskView.get(entry.getKey());
                 long remaining = task == null ? 0 : task.ae2cpi$getValue();
-                if (remaining < entry.getLongValue()) {
+                if (remaining < entry.getLongValue() && !PseudoPatternDetails.isTemporary(entry.getKey())) {
                     var outputList = ListTraversal.randomAccess(entry.getKey().getOutputs());
                     Object[] outputElements = ListTraversal.elements(outputList);
                     for (int outputIndex = 0, outputCount = outputList.size(); outputIndex < outputCount; outputIndex++) {
@@ -288,7 +416,8 @@ public final class CraftingCpuRuntimeTests {
             }
         }
         helper.check(!logic.hasJob(), "conversion did not finish all its tasks");
-        helper.check(dispatched == 4, "conversion used an unexpected number of crafts");
+        helper.check(dispatched == (TemporaryProviderPlan.placeholder(plan) == null ? 4 : 5),
+            "conversion used an unexpected number of crafts");
     }
 
     private static void build(PlotBuilder plot) {
@@ -766,12 +895,13 @@ public final class CraftingCpuRuntimeTests {
 
     private static final class PlanRequest {
         private final PlotTestHelper helper;
-        private final AEItemKey output;
+        private final AEKey output;
         private final long amount;
         private Future<ICraftingPlan> future;
+        private TemporaryPseudoCraftingProvider temporary;
         private ICraftingPlan plan;
 
-        PlanRequest(PlotTestHelper helper, AEItemKey output, long amount) {
+        PlanRequest(PlotTestHelper helper, AEKey output, long amount) {
             this.helper = helper;
             this.output = output;
             this.amount = amount;
@@ -782,6 +912,7 @@ public final class CraftingCpuRuntimeTests {
                 var grid = helper.getGrid(GRID_POS);
                 var source = new MachineSource(grid::getPivot);
                 ICraftingSimulationRequester requester = () -> source;
+                if (temporary != null) requester = new TemporaryPseudoCraftingRequester(requester, temporary);
                 future = grid.getCraftingService().beginCraftingCalculation(
                     grid.getPivot().getLevel(), requester, output, amount, CalculationStrategy.REPORT_MISSING_ITEMS);
             }

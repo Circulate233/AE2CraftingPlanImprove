@@ -66,7 +66,7 @@ public final class CompiledCraftingGraph {
         for (int i = 0; i < order.length; i++) order[i] = sorted.get(i).getOrdinal();
     }
 
-    static @Nullable CompiledCraftingGraph compile(CraftingGraph graph) {
+    static @Nullable CompiledCraftingGraph compile(CraftingGraph graph, @Nullable ImprovedCraftingCalculation calculation) {
         var root = graph.getRootNode();
         if (root == null || graph.hasAlternatives() || graph.getTopology().isCondensed()) return null;
         var nodes = graph.getAllNodes().toArray(CraftingGraphNode[]::new);
@@ -74,7 +74,8 @@ public final class CompiledCraftingGraph {
         for (var node : nodes) {
             var pattern = node.getPattern();
             if (node.getKind() != CraftingGraphNode.Kind.NATIVE_PATTERN || pattern == null
-                || pattern instanceof IMolecularAssemblerSupportedPattern || CraftingCompatibilityRegistry.isPseudo(pattern)
+                || pattern instanceof IMolecularAssemblerSupportedPattern
+                || (calculation == null ? CraftingCompatibilityRegistry.isPseudo(pattern) : calculation.isPseudo(pattern))
                 || node.getOutputs().size() != 1 || node.getOutputPerCraft() <= 0
                 || node.getOutputs().getFirst().amount() != node.getOutputPerCraft()
                 || !node.getOutputs().getFirst().what().equals(node.getWhat()) || !produced.add(node.getWhat()))

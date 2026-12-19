@@ -51,6 +51,7 @@ import com.ae2cpi.crafting.inv.ChildCraftingSimulationState;
 import com.ae2cpi.crafting.inv.CraftingSimulationDiff;
 import com.ae2cpi.crafting.inv.CraftingSimulationState;
 import com.ae2cpi.crafting.inv.NetworkCraftingSimulationState;
+import com.ae2cpi.temporary.TemporaryPseudoCraftingRequester;
 import com.ae2cpi.util.CollectionLoops;
 import com.ae2cpi.util.ListTraversal;
 import com.google.common.base.Stopwatch;
@@ -157,6 +158,7 @@ public class ImprovedCraftingCalculation {
     private final KeyCounter recursiveReserveCandidates = new KeyCounter();
     private final Reference2LongOpenHashMap<CraftingTreeNode> recursiveDisplayRequests = new Reference2LongOpenHashMap<>();
     private final List<ICraftingProvider> temporaryProviders;
+    private final @Nullable TemporaryCraftingRoot temporaryRoot;
     private final List<IPatternDetails> additionalPatterns;
     private final long recursiveIngredientReserveAmount;
     // The initially requested amount of "output", may be reduced depending on the strategy used
@@ -214,7 +216,9 @@ public class ImprovedCraftingCalculation {
                                 @Nullable NetworkCraftingSimulationState networkInv) {
         this.level = level;
         this.grid = grid;
-        this.output = output.what();
+        this.temporaryRoot = simRequester instanceof TemporaryPseudoCraftingRequester request
+            ? new TemporaryCraftingRoot(request.provider().pattern()) : null;
+        this.output = temporaryRoot == null ? output.what() : temporaryRoot.getPrimaryOutput().what();
         this.requestedAmount = output.amount();
         this.replayCalculatedAmount = null;
         this.strategy = strategy;
@@ -230,10 +234,16 @@ public class ImprovedCraftingCalculation {
             var provider = ListTraversal.get(providerList, providerElements, providerIndex);
             additionalPatterns.addAll(provider.getAvailablePatterns());
         }
+        if (temporaryRoot != null) {
+            // The placeholder is an execution task only. Its displayed outputs cannot supply dependencies.
+            additionalPatterns.remove(temporaryRoot.placeholder());
+            additionalPatterns.add(temporaryRoot);
+        }
         this.additionalPatterns = List.copyOf(additionalPatterns);
 
         var serviceState = CraftingServiceExtensionRegistry.state(grid);
-        if (this.additionalPatterns.isEmpty() && serviceState.memoEnabled() && sharedMemoCache instanceof Cache) {
+        boolean shareNetworkCaches = this.additionalPatterns.isEmpty() && this.temporaryProviders.isEmpty();
+        if (shareNetworkCaches && serviceState.memoEnabled() && sharedMemoCache instanceof Cache) {
             @SuppressWarnings("unchecked")
             Cache<Object, Object> cache = (Cache<Object, Object>) sharedMemoCache;
             this.memoCache = cache;
@@ -250,7 +260,7 @@ public class ImprovedCraftingCalculation {
         this.captureDisplay = false;
         this.replayAdditionalPatterns = null;
         this.graphOptimizationEnabled = false;
-        this.graphCacheGeneration = this.additionalPatterns.isEmpty() ? serviceState.cacheGeneration() : null;
+        this.graphCacheGeneration = shareNetworkCaches ? serviceState.cacheGeneration() : null;
         this.networkInv = networkInv != null
             ? networkInv
             : new NetworkCraftingSimulationState(grid.getStorageService().getCachedInventory());
@@ -282,6 +292,7 @@ public class ImprovedCraftingCalculation {
         this.performanceListener = CraftingPerformanceListener.NOOP;
         this.pauseCallback = () -> {};
         this.temporaryProviders = context.temporaryProviders();
+        this.temporaryRoot = null;
         this.additionalPatterns = context.additionalPatterns();
         this.memoCache = null;
         this.networkInv = context.networkInventory().freshView();
@@ -294,14 +305,24 @@ public class ImprovedCraftingCalculation {
     }
 
     public static NetworkCraftingSimulationState createNetworkSnapshot(IGrid grid, AEKey output) {
-        var selected = NetworkCraftingSnapshotSelector.select(grid.getStorageService().getCachedInventory(), grid, output);
+        return createNetworkSnapshot(grid, output, null);
+    }
+
+    public static NetworkCraftingSimulationState createNetworkSnapshot(IGrid grid, AEKey output,
+            @Nullable ICraftingSimulationRequester requester) {
+        var selected = NetworkCraftingSnapshotSelector.select(grid.getStorageService().getCachedInventory(), grid, output, requester);
         return selected.subset() ? NetworkCraftingSimulationState.borrowFrozenInventory(selected.inventory())
             : new NetworkCraftingSimulationState(selected.inventory());
     }
 
     public static NetworkCraftingSimulationState adaptNetworkSnapshot(KeyCounter frozenInventory, IGrid grid, AEKey output) {
+        return adaptNetworkSnapshot(frozenInventory, grid, output, null);
+    }
+
+    public static NetworkCraftingSimulationState adaptNetworkSnapshot(KeyCounter frozenInventory, IGrid grid, AEKey output,
+            @Nullable ICraftingSimulationRequester requester) {
         return NetworkCraftingSimulationState.borrowFrozenInventory(
-            NetworkCraftingSnapshotSelector.select(frozenInventory, grid, output).inventory());
+            NetworkCraftingSnapshotSelector.select(frozenInventory, grid, output, requester).inventory());
     }
 
     public static ImprovedCraftingCalculation delegated(Level level, IGrid grid,
@@ -1096,7 +1117,9 @@ public class ImprovedCraftingCalculation {
     @Nullable CraftingPatternStructure patternStructure(IPatternDetails pattern) {
         if (patternStructures.containsKey(pattern)) return patternStructures.get(pattern);
         CraftingPatternStructure structure;
-        if (memoCache == null || !temporaryProviders.isEmpty()) {
+        if (isPseudo(pattern)) {
+            structure = null;
+        } else if (memoCache == null) {
             structure = CraftingPatternStructure.capture(pattern);
         } else {
             var cache = (CraftingPatternStructure.Cache) memoCache.asMap().computeIfAbsent(
@@ -1181,7 +1204,7 @@ public class ImprovedCraftingCalculation {
         ICraftingPlan plan = isPerformanceTrackingEnabled()
             ? timed("compute-plan", this::computePlan)
             : computePlan();
-        if (plan instanceof CraftingPlan concrete && !captureDisplay) plan = repairPlan(concrete);
+        if (plan instanceof CraftingPlan concrete && !captureDisplay) plan = finishPlan(concrete);
         logCraftingJob(plan);
         return plan;
     }
@@ -1270,6 +1293,11 @@ public class ImprovedCraftingCalculation {
         if (greedy != null) return greedy;
         resetAttemptState();
         return exactAttempt(requestedAmount);
+    }
+
+    CraftingPlan finishPlan(CraftingPlan plan) throws InterruptedException {
+        var repaired = repairPlan(plan);
+        return temporaryRoot == null ? repaired : repaired.finishTemporary(temporaryRoot);
     }
 
     CraftingPlan repairPlan(CraftingPlan plan) throws InterruptedException {
@@ -1414,8 +1442,9 @@ public class ImprovedCraftingCalculation {
             return planWithRecovery(graph, productionAmount, graphCalculationStart);
         }
 
-        var service = CraftingServiceExtensionRegistry.state(Objects.requireNonNull(this.grid));
-        var graphLease = service.takeCachedGraph(this.output, this.graphCacheGeneration);
+        var service = graphCacheGeneration == null ? null
+            : CraftingServiceExtensionRegistry.state(Objects.requireNonNull(this.grid));
+        var graphLease = service == null ? null : service.takeCachedGraph(this.output, this.graphCacheGeneration);
         var graph = graphLease == null ? null : graphLease.graph();
         if (graph == null || !graph.fixedAssemblersStillValid(this)) {
             var graphBuilder = new GraphBuilder(this);
@@ -1968,7 +1997,7 @@ public class ImprovedCraftingCalculation {
         }
         recordPerformanceCount("sccUnits", sccUnits);
 
-        var compiled = graph.compiled();
+        var compiled = graph.compiled(this);
         var indexed = compiled == null ? null : compiled.newAttemptFromSnapshot(this, networkInv);
         timed("propagateDemand", () -> {
             if (indexed == null) new DemandPropagation(this).propagate(graph, new ChildCraftingSimulationState(networkInv));
@@ -3670,7 +3699,7 @@ public class ImprovedCraftingCalculation {
     }
 
     @Nullable CraftingExecutionCache executionCache() {
-        if (this.memoCache == null || !this.temporaryProviders.isEmpty()) return null;
+        if (this.memoCache == null) return null;
         return (CraftingExecutionCache) this.memoCache.asMap().computeIfAbsent(
             CraftingExecutionCache.CACHE_KEY, ignored -> new CraftingExecutionCache());
     }

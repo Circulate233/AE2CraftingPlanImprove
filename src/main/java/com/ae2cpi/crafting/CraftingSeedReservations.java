@@ -23,6 +23,7 @@ import net.minecraft.world.item.crafting.CraftingInput;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.List;
 import java.util.function.ToLongFunction;
 
 /**
@@ -58,7 +59,9 @@ public final class CraftingSeedReservations {
         Object[] edgesElements = edges.elements();
         for (int i = 0; i < activeCount; i++) {
             var pattern = ((IPatternDetails) activeElements[i]);
-            var outputList = ListTraversal.randomAccess(pattern.getOutputs());
+            // A terminal delivery consumes the requested materials without feeding any cycle.
+            var outputList = ListTraversal.randomAccess(PseudoPatternDetails.isTemporary(pattern)
+                ? List.<GenericStack>of() : pattern.getOutputs());
             Object[] outputElements = ListTraversal.elements(outputList);
             for (int outputIndex = 0, outputCount = outputList.size(); outputIndex < outputCount; outputIndex++) {
                 var output = ListTraversal.get(outputList, outputElements, outputIndex);

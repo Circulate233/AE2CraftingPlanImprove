@@ -13,16 +13,29 @@ import java.util.List;
 
 public final class PseudoPatternDetails implements IPatternDetails {
     private final IPatternDetails delegate;
+    private final List<GenericStack> outputs;
+    private final boolean temporary;
 
-    private PseudoPatternDetails(IPatternDetails delegate) {
+    private PseudoPatternDetails(IPatternDetails delegate, boolean temporary) {
         this.delegate = delegate;
+        this.temporary = temporary;
+        // The player keeps all manual recipe by-products. CPU tasks and pending work see only the display item.
+        this.outputs = temporary ? List.of(delegate.getPrimaryOutput()) : delegate.getOutputs();
     }
 
     public static IPatternDetails wrap(IPatternDetails details) {
         if (!(details instanceof AEProcessingPattern)) {
             return details;
         }
-        return new PseudoPatternDetails(details);
+        return new PseudoPatternDetails(details, false);
+    }
+
+    static IPatternDetails temporary(AEProcessingPattern details) {
+        return new PseudoPatternDetails(details, true);
+    }
+
+    public static boolean isTemporary(IPatternDetails details) {
+        return details instanceof PseudoPatternDetails pseudo && pseudo.temporary;
     }
 
     public static boolean isPseudo(IPatternDetails details) {
@@ -45,7 +58,7 @@ public final class PseudoPatternDetails implements IPatternDetails {
 
     @Override
     public List<GenericStack> getOutputs() {
-        return delegate.getOutputs();
+        return outputs;
     }
 
     @Override
@@ -65,12 +78,12 @@ public final class PseudoPatternDetails implements IPatternDetails {
 
     @Override
     public boolean equals(Object obj) {
-        return obj instanceof PseudoPatternDetails other && delegate.equals(other.delegate);
+        return obj instanceof PseudoPatternDetails other && temporary == other.temporary && delegate.equals(other.delegate);
     }
 
     @Override
     public int hashCode() {
-        return 31 * delegate.hashCode() + 1;
+        return 31 * delegate.hashCode() + (temporary ? 2 : 1);
     }
 
     @Override

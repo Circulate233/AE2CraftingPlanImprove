@@ -26,6 +26,7 @@ import appeng.api.stacks.GenericStack;
 import appeng.api.stacks.KeyCounter;
 import com.ae2cpi.util.ListTraversal;
 import com.google.common.math.LongMath;
+import it.unimi.dsi.fastutil.objects.Object2LongLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2LongMap;
 import it.unimi.dsi.fastutil.objects.Object2LongMaps;
 import org.jetbrains.annotations.Nullable;
@@ -92,6 +93,29 @@ public final class CraftingPlan implements ICraftingPlan, TemporaryProviderPlan 
 
     public void captureReserveTargets(ImprovedCraftingCalculation calculation) {
         recursiveReserveTargets = calculation.recursiveReserveTargets();
+    }
+
+    CraftingPlan finishTemporary(TemporaryCraftingRoot root) {
+        if (patternTimes.getLong(root) != 1 || missingItems.get(finalOutput.what()) != 0) {
+            throw new IllegalStateException("Temporary crafting must deliver its materials exactly once");
+        }
+        var placeholder = root.placeholder();
+        var output = placeholder.getPrimaryOutput();
+        var tasks = new Object2LongLinkedOpenHashMap<IPatternDetails>(patternTimes.size());
+        for (var entry : Object2LongMaps.fastIterable(patternTimes)) {
+            if (entry.getKey() != root) tasks.put(entry.getKey(), entry.getLongValue());
+        }
+        long intermediate = getFinalOutputCrafted(output.what(), tasks);
+        tasks.put(placeholder, 1);
+        var result = new CraftingPlan(output, bytes, simulation, multiplePaths, usedItems, emittedItems, missingItems,
+            intermediate, tasks, null, temporaryProviders, null, attemptMetrics);
+        result.display = display;
+        result.display.setTemporaryRoot(root);
+        result.recordDispatchOrder(root.replaceInOrder(dispatchOrder), dispatchExtra);
+        result.recursiveReserveTargets = recursiveReserveTargets;
+        result.executionValidated = executionValidated;
+        ImprovedCraftingCalculation.validateAmounts(result);
+        return result;
     }
 
     boolean executionValidated() {

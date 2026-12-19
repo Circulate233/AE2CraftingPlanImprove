@@ -3,11 +3,13 @@ package com.ae2cpi.crafting;
 import appeng.api.config.Actionable;
 import appeng.api.networking.IGrid;
 import appeng.api.networking.crafting.ICraftingService;
+import appeng.api.networking.crafting.ICraftingSimulationRequester;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.KeyCounter;
 import com.ae2cpi.crafting.graph.CraftingGraph;
 import com.ae2cpi.crafting.graph.CraftingGraphNode;
 import com.ae2cpi.crafting.inv.NetworkCraftingSimulationState;
+import com.ae2cpi.temporary.TemporaryPseudoCraftingRequester;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
@@ -174,6 +176,25 @@ final class CraftingServiceExtensionRegistryTest {
         assertEquals(10, selection.inventory().get(wanted));
         assertEquals(0, selection.inventory().get(unrelated));
         assertEquals(1, selection.inventory().size());
+
+        var temporary = new TemporaryPseudoCraftingRequester(() -> null, Mockito.mock(TemporaryPseudoCraftingProvider.class));
+        ICraftingSimulationRequester ordinary = () -> null;
+        var storage = Mockito.mock(appeng.api.networking.storage.IStorageService.class);
+        Mockito.when(grid.getStorageService()).thenReturn(storage);
+        Mockito.when(storage.getCachedInventory()).thenReturn(cached);
+        assertEquals(20, ImprovedCraftingCalculation.createNetworkSnapshot(grid, output, temporary).getSnapshotAmount(unrelated));
+        assertEquals(20, ImprovedCraftingCalculation.adaptNetworkSnapshot(cached, grid, output, temporary).getSnapshotAmount(unrelated));
+        try {
+            CraftingCalculationSnapshotContext.begin(grid, output, ordinary);
+            CraftingCalculationSnapshotContext.begin(grid, output, temporary);
+            assertSame(cached, CraftingCalculationSnapshotContext.selectCachedInventory(cached));
+            assertFalse(CraftingCalculationSnapshotContext.usedSubset());
+            CraftingCalculationSnapshotContext.begin(grid, output, ordinary);
+            assertEquals(1, CraftingCalculationSnapshotContext.selectCachedInventory(cached).size());
+            assertTrue(CraftingCalculationSnapshotContext.usedSubset());
+        } finally {
+            CraftingCalculationSnapshotContext.clear();
+        }
     }
 
     @Test

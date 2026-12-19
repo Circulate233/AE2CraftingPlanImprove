@@ -83,8 +83,12 @@ public class CraftingGraph {
     }
 
     public @Nullable CompiledCraftingGraph compiled() {
+        return compiled(null);
+    }
+
+    public @Nullable CompiledCraftingGraph compiled(@Nullable ImprovedCraftingCalculation calculation) {
         if (!compilationChecked) {
-            compiled = CompiledCraftingGraph.compile(this);
+            compiled = CompiledCraftingGraph.compile(this, calculation);
             compilationChecked = true;
         }
         return compiled;

@@ -15,7 +15,6 @@ import com.ae2cpi.crafting.ImprovedCraftingCalculation;
 import com.ae2cpi.crafting.CraftingRecipeCallbacks;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import com.ae2cpi.crafting.inv.NetworkCraftingSimulationState;
-import com.ae2cpi.temporary.TemporaryPseudoCraftingRequester;
 import net.minecraft.world.level.Level;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Final;
@@ -51,10 +50,8 @@ public abstract class CraftingCalculationMixin {
     private static void ae2cpi$beginSnapshotContext(Level level, IGrid grid,
                                                     ICraftingSimulationRequester simRequester, GenericStack output,
                                                     CalculationStrategy strategy, CallbackInfo callback) {
-        if (!(simRequester instanceof TemporaryPseudoCraftingRequester)
-            && !CraftingCompatibilityRegistry.hasExtensions() && Config.GRAPH_OPTIMIZATION_ENABLED.get()
-            && strategy != CalculationStrategy.CRAFT_LESS) {
-            CraftingCalculationSnapshotContext.begin(grid, output.what());
+        if (Config.GRAPH_OPTIMIZATION_ENABLED.get() && strategy != CalculationStrategy.CRAFT_LESS) {
+            CraftingCalculationSnapshotContext.begin(grid, output.what(), simRequester);
         } else {
             CraftingCalculationSnapshotContext.clear();
         }

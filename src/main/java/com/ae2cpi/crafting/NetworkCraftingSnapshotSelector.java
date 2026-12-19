@@ -1,18 +1,28 @@
 package com.ae2cpi.crafting;
 
 import appeng.api.networking.IGrid;
+import appeng.api.networking.crafting.ICraftingSimulationRequester;
 import appeng.api.stacks.AEKey;
 import appeng.api.stacks.KeyCounter;
 import com.ae2cpi.crafting.graph.CraftingGraph;
 import com.ae2cpi.crafting.inv.NetworkCraftingSimulationState;
+import com.ae2cpi.temporary.TemporaryPseudoCraftingRequester;
 import com.ae2cpi.util.ListTraversal;
+import org.jetbrains.annotations.Nullable;
 
 public final class NetworkCraftingSnapshotSelector {
     private NetworkCraftingSnapshotSelector() {
     }
 
     public static Selection select(KeyCounter cachedInventory, IGrid grid, AEKey output) {
-        if (cachedInventory.size() <= NetworkCraftingSimulationState.SNAPSHOT_SUBSET_THRESHOLD) {
+        return select(cachedInventory, grid, output, null);
+    }
+
+    static Selection select(KeyCounter cachedInventory, IGrid grid, AEKey output,
+                            @Nullable ICraftingSimulationRequester requester) {
+        // AE2 freezes stock before the planner collects any request-specific extension patterns.
+        if (cachedInventory.size() <= NetworkCraftingSimulationState.SNAPSHOT_SUBSET_THRESHOLD
+            || requester instanceof TemporaryPseudoCraftingRequester || CraftingCompatibilityRegistry.hasExtensions()) {
             return new Selection(cachedInventory, false);
         }
 

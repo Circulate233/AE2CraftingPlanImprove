@@ -15,6 +15,10 @@ public interface ExecutingCraftingJobExtension {
 
     Map<AEItemKey, TemporaryPseudoCraftingProvider> ae2cpi$temporaryProviders();
 
+    default boolean ae2cpi$hasPlaceholderFinalOutput() {
+        return !ae2cpi$temporaryProviders().isEmpty();
+    }
+
     Map<IPatternDetails, ?> ae2cpi$tasks();
 
     Map<IPatternDetails, MergedCraftingTask> ae2cpi$mergedTasks();

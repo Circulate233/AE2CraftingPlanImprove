@@ -31,6 +31,7 @@ import com.ae2cpi.crafting.ExecutingCraftingTaskExtension;
 import com.ae2cpi.crafting.KeyCounterOps;
 import com.ae2cpi.crafting.PseudoPatternDetails;
 import com.ae2cpi.crafting.RealInputTrackingInventoryView;
+import com.ae2cpi.crafting.TemporaryProviderPlan;
 import com.ae2cpi.force.ForceCraftingCpuHelper;
 import com.ae2cpi.force.ForceCraftingCpuLogic;
 import com.ae2cpi.force.ForceCraftingPlanView;
@@ -199,6 +200,7 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
         var extension = (ExecutingCraftingJobExtension) currentJob;
         var accessor = (ExecutingCraftingJobAccessor) currentJob;
         if (extension.ae2cpi$isSuspended()
+            || extension.ae2cpi$hasPlaceholderFinalOutput() != (TemporaryProviderPlan.placeholder(plan) != null)
             || !accessor.ae2cpi$getFinalOutput().what().equals(plan.finalOutput().what())) {
             return false;
         }
@@ -299,7 +301,8 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
             accessor.ae2cpi$getWaitingFor().extract(what, amount, Actionable.MODULATE);
             cluster.markDirty();
         }
-        if (!what.matches(accessor.ae2cpi$getFinalOutput())) {
+        // Even a matching emission or forced input is material for the terminal's delivery task.
+        if (!what.matches(accessor.ae2cpi$getFinalOutput()) || extension.ae2cpi$hasPlaceholderFinalOutput()) {
             if (mode == Actionable.MODULATE) {
                 inventory.insert(what, amount, Actionable.MODULATE);
             }
@@ -435,9 +438,10 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
             return 0;
         }
 
-        boolean finalPseudo = ae2cpi$isFinalOutputPseudoPattern(currentJob, details);
         boolean temporary = extension.ae2cpi$isTemporaryPattern(details);
-        ICraftingInventory source = finalPseudo && temporary
+        boolean finalPseudo = extension.ae2cpi$hasPlaceholderFinalOutput()
+            ? temporary : ae2cpi$isFinalOutputPseudoPattern(currentJob, details);
+        ICraftingInventory source = temporary
             ? new RealInputTrackingInventoryView(inventory) : inventory;
         var expectedOutputs = new KeyCounter();
         var expectedContainerItems = new KeyCounter();
@@ -463,7 +467,7 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
         extension.ae2cpi$dispatchAccepted(details, multiplier);
         if (finalPseudo) {
             ae2cpi$recordPseudoOutputs(currentJob, extension, source, expectedOutputs,
-                expectedContainerItems, temporary);
+                expectedContainerItems);
         } else {
             ae2cpi$recordNormalOutputs(currentJob, expectedOutputs, expectedContainerItems);
         }
@@ -494,9 +498,10 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
     private void ae2cpi$recordPseudoOutputs(ExecutingCraftingJob currentJob,
                                             ExecutingCraftingJobExtension extension,
                                             ICraftingInventory source, KeyCounter outputs,
-                                            KeyCounter containerItems, boolean temporary) {
-        if (temporary && source instanceof RealInputTrackingInventoryView tracking) {
+                                            KeyCounter containerItems) {
+        if (source instanceof RealInputTrackingInventoryView tracking) {
             ae2cpi$returnRealInputs(tracking);
+            return;
         }
         var waitingFor = ((ExecutingCraftingJobAccessor) currentJob).ae2cpi$getWaitingFor();
         for (var outputIterator2 = KeyCounterOps.fastIterator(outputs); outputIterator2.hasNext(); ) {
@@ -514,11 +519,9 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
                 postChange(output.getKey());
             }
         }
-        if (!temporary) {
-            for (var itemIterator2 = KeyCounterOps.fastIterator(containerItems); itemIterator2.hasNext(); ) {
-                var item = itemIterator2.next();
-                inventory.insert(item.getKey(), item.getLongValue(), Actionable.MODULATE);
-            }
+        for (var itemIterator2 = KeyCounterOps.fastIterator(containerItems); itemIterator2.hasNext(); ) {
+            var item = itemIterator2.next();
+            inventory.insert(item.getKey(), item.getLongValue(), Actionable.MODULATE);
         }
     }
 
@@ -557,7 +560,11 @@ public abstract class CraftingCpuLogicMixin implements ForceCraftingCpuLogic {
             }
             long completed = ExecutingCraftingJobState.completedAmount(
                 output.getLongValue(), extension.ae2cpi$getRemainingAmount());
-            extension.ae2cpi$pseudoInventory().extract(output.getKey(), completed, Actionable.MODULATE);
+            if (!extension.ae2cpi$hasPlaceholderFinalOutput()) {
+                extension.ae2cpi$pseudoInventory().extract(output.getKey(), completed, Actionable.MODULATE);
+            }
+            ((ElapsedTimeTrackerAccessor) ((ExecutingCraftingJobAccessor) currentJob).ae2cpi$getTimeTracker())
+                .ae2cpi$decrementItems(completed, output.getKey().getType());
             postChange(output.getKey());
             extension.ae2cpi$setRemainingAmount(ExecutingCraftingJobState.remainingAfterCompletion(
                 completed, extension.ae2cpi$getRemainingAmount()));

@@ -69,6 +69,12 @@ final class RecursiveCycleTest {
     static ImprovedCraftingCalculation calculation(AEKey output, long amount,
             CraftingPlanningSnapshot planningSnapshot, Map<AEKey, Long> stock,
             CraftingServiceExtensionRegistry.State state, Object memo) {
+        return calculation(output, amount, planningSnapshot, stock, state, memo, null);
+    }
+
+    static ImprovedCraftingCalculation calculation(AEKey output, long amount,
+            CraftingPlanningSnapshot planningSnapshot, Map<AEKey, Long> stock,
+            CraftingServiceExtensionRegistry.State state, Object memo, ICraftingSimulationRequester request) {
         var level = mock(Level.class);
         var grid = mock(IGrid.class);
         var gridNode = mock(IGridNode.class);
@@ -76,10 +82,10 @@ final class RecursiveCycleTest {
         var craftingService = mock(
             ICraftingService.class,
             withSettings().extraInterfaces(CraftingServiceIntrospection.class));
-        var requester = mock(ICraftingSimulationRequester.class);
         var introspection = (CraftingServiceIntrospection) craftingService;
         when(introspection.ae2cpi$getPlannerState()).thenReturn(state);
         when(introspection.ae2cpi$getPlanningSnapshot()).thenReturn(planningSnapshot);
+        var requester = mock(ICraftingSimulationRequester.class);
         when(requester.getGridNode()).thenReturn(gridNode);
         when(gridNode.getGrid()).thenReturn(grid);
         when(grid.getStorageService()).thenReturn(storage);
@@ -93,7 +99,7 @@ final class RecursiveCycleTest {
         return new ImprovedCraftingCalculation(
             level,
             grid,
-            requester,
+            request == null ? requester : request,
             new GenericStack(output, amount),
             CalculationStrategy.REPORT_MISSING_ITEMS,
             CraftingPerformanceListener.NOOP,

@@ -110,6 +110,7 @@ public final class CraftingPlanDisplay {
     }, new ThreadPoolExecutor.AbortPolicy());
 
     private @Nullable CraftingMetadataReplayContext replayContext;
+    private @Nullable TemporaryCraftingRoot temporaryRoot;
     private @Nullable Supplier<CraftingGraphDisplaySnapshot> repairedSnapshot;
     private @Nullable CraftingGraphDisplaySnapshot.Builder legacyBuilder;
     private final CraftingAttemptMetrics attemptMetrics;
@@ -129,6 +130,10 @@ public final class CraftingPlanDisplay {
         this.replayContext = null;
         this.legacyBuilder = builder;
         this.attemptMetrics = attemptMetrics;
+    }
+
+    void setTemporaryRoot(TemporaryCraftingRoot root) {
+        this.temporaryRoot = root;
     }
 
     public CompletableFuture<CraftingPlanMetadata> requestMetadata() {
@@ -173,6 +178,7 @@ public final class CraftingPlanDisplay {
                 }
 
             }
+            if (temporaryRoot != null) graph = graph.map(temporaryRoot::replaceInDisplay);
             attemptMetrics.recordDisplayMaterialization(System.nanoTime() - start);
             target.complete(new CraftingPlanMetadata(graph, attemptMetrics.snapshot()));
         } catch (RuntimeException | InterruptedException failure) {

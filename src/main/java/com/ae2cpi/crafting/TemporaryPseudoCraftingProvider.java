@@ -18,10 +18,10 @@ public record TemporaryPseudoCraftingProvider(IPatternDetails pattern) implement
 
     public TemporaryPseudoCraftingProvider {
         var basePattern = PseudoPatternDetails.unwrap(pattern);
-        if (!(basePattern instanceof AEProcessingPattern)) {
+        if (!(basePattern instanceof AEProcessingPattern processing)) {
             throw new IllegalArgumentException("Temporary pseudo patterns must be processing patterns");
         }
-        pattern = PseudoPatternDetails.wrap(basePattern);
+        pattern = PseudoPatternDetails.temporary(processing);
     }
 
     private static IPatternDetails createPattern(List<GenericStack> inputs, List<GenericStack> outputs) {
@@ -44,16 +44,11 @@ public record TemporaryPseudoCraftingProvider(IPatternDetails pattern) implement
 
     @Override
     public boolean pushPattern(IPatternDetails patternDetails, KeyCounter[] inputHolder) {
-        return matches(patternDetails);
+        return pattern.equals(patternDetails);
     }
 
     @Override
     public boolean isBusy() {
         return false;
-    }
-
-    private boolean matches(IPatternDetails candidate) {
-        return PseudoPatternDetails.unwrap(candidate).getDefinition()
-                                   .equals(PseudoPatternDetails.unwrap(pattern).getDefinition());
     }
 }
